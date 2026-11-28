@@ -71,6 +71,17 @@ _SLIDERS_NAMES = (
     'appSlotSkinColor',
 )
 
+_GARMENT_SLOTS = (
+    'appSlotBoot',
+    'appSlotBracer',
+    'appSlotChest',
+    'appSlotFace',
+    'appSlotHand',
+    'appSlotLeg',
+    'appSlotWaist',
+)
+
+
 # endregion ###################################################################
 
 
@@ -679,7 +690,6 @@ def parse_pcs_node_and_sliders(self, context):
 
     return ami_data, bodytype_code, pcs_node_fqn
 
-# endregion
 
 
 
@@ -1906,13 +1916,13 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
             "materialInfo": {
                 "matPath": chest_material_filepath,
                 "ddsPaths": {
-                    "paletteMap":       skinmaterials_data['chest']["PaletteMap"]["value"] + ".dds",
-                    "paletteMaskMap":   skinmaterials_data['chest']["PaletteMaskMap"]["value"] + ".dds",
-                    "diffuseMap":       skinmaterials_data['chest']["DiffuseMap"]["value"] + ".dds",
-                    "glossMap":         skinmaterials_data['chest']["GlossMap"]["value"] + ".dds",
-                    "rotationMap":      skinmaterials_data['chest']["RotationMap1"]["value"] + ".dds",
+                    "paletteMap":       chest_material_data["PaletteMap"]["value"] + ".dds",
+                    "paletteMaskMap":   chest_material_data["PaletteMaskMap"]["value"] + ".dds",
+                    "diffuseMap":       chest_material_data["DiffuseMap"]["value"] + ".dds",
+                    "glossMap":         chest_material_data["GlossMap"]["value"] + ".dds",
+                    "rotationMap":      chest_material_data["RotationMap1"]["value"] + ".dds",
                     # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                    "directionMap":     skinmaterials_data['chest']["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                    "directionMap":     chest_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
                 },
                 "otherValues": {
                     "derived": chest_material_data["Derived"],
@@ -2290,8 +2300,6 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
         f.write( json.dumps(paths_data, indent=4) )
         print("paths.json file saved")
 
-# endregion
-
 
 # -----------------------------------------------------------------------------
 # Scene updater (clear previous character and call SWTOR IO Tools)
@@ -2332,7 +2340,8 @@ def generate_character(self, context):
         result = bpy.ops.import_mesh.gr2_json(
             # These ones are determined by us
             filepath = paths_json_filepath,
-            prefer_legacy_materials              = context.scene.zgswtor_pcs_full_legacy_mode,
+            prefer_legacy_materials              = (context.scene.zgswtor_pcs_full_legacy_mode
+                                                    or context.scene.zgswtor_pcs_mixed_legacy_mode),
             ignore_mat_dds_paths                 = True,
             correct_twilek_eyes_uv               = False,  # This one we need to think about
             job_results_rich                     = False,
@@ -2426,8 +2435,6 @@ def add_clo_bones(self, context):
         result = bpy.ops.import_cloth.clo(filepath=clo_filepath, armature_name=skeleton)
     
 
-# endregion
-
 
 # -----------------------------------------------------------------------------
 # Some properties updater functions
@@ -2467,11 +2474,17 @@ def sliders_values_limiter(self, context):
     if context.scene.zgswtor_pcs_interactive_mode:
         generate_character(self, context)
 
+
+def fqn_sanitizer(self,context):
+    pass
+
+def dye_updater(self,context):
+    pass
+
 # endregion ###################################################################
 
 
-
-
+# endregion
 
 
 # #############################################################################
@@ -2580,6 +2593,7 @@ for property_name in _SLIDERS_NAMES:
 
 # -----------------------------------------------------------------------------
 
+
 class ZGSWTOR_PCS_Sliders_Labels(PropertyGroup):
     """
     GUI menus' labels, whose strings are changed per
@@ -2597,6 +2611,7 @@ class ZGSWTOR_PCS_Sliders_Labels(PropertyGroup):
     appSlotHair       : StringProperty(name="appSlotHair",          default="Hair")
     appSlotHairColor  : StringProperty(name="appSlotHairColor",     default="Hair Color")
     appSlotSkinColor  : StringProperty(name="appSlotSkinColor",     default="Skin Color")
+
 
 # -----------------------------------------------------------------------------
 
@@ -2618,7 +2633,61 @@ for property_name in _SLIDERS_NAMES:
         name=property_name,
         default=1,
     )
-    
+
+
+# -----------------------------------------------------------------------------
+
+class ZGSWTOR_PCS_Garment_Slots(PropertyGroup):
+    """
+    GUI text fields for the armor gear's slots.
+    """
+
+    armor_set: EnumProperty(
+        items=[ ('None', "None", ""), ("16141144659583430150", "Casual Vandal Armor Set","") ],
+        default="None",
+    )
+
+
+# PROGRAMMATIC ADDER OF PROPERTIES BY PROPERTY NAME.
+# ADDS PROPERTIES NAMED AFTER THE SLIDERS' INTERNAL NAMES
+# LISTED IN _SLIDERS_NAMES TO THE PROPERTY GROUP ZGSWTOR_PCS_Sliders.
+#
+# The "appSlot…" props, that are a chore to write one by one,
+# are defined proceduraly via annotations here, after the class
+# has been defined (watch the indentation: it happens OUTSIDE
+# the block defining the PropertyGroup).
+for property_name in _GARMENT_SLOTS:
+    ZGSWTOR_PCS_Garment_Slots.__annotations__[property_name] = bpy.props.StringProperty(
+        name="Gear Name or IPP",
+        default="",
+        update=fqn_sanitizer,
+    )
+
+
+# -----------------------------------------------------------------------------
+
+class ZGSWTOR_PCS_Garment_Dyes(PropertyGroup):
+    """
+    Dyes assigned to each garment.
+    """
+
+dyes_items = [ ("None", "None",""), ("1", "Red and Black",""), ("2", "Black and Blue","") ]
+
+for property_name in _GARMENT_SLOTS:
+    if property_name == 'appSlotChest':
+        use_chest = []
+    else:
+        use_chest = [("Use Chest", "Use Chest's Dye", "")]
+        
+    ZGSWTOR_PCS_Garment_Dyes.__annotations__[property_name] = bpy.props.EnumProperty(
+        items= use_chest + dyes_items,
+        name="Dye",
+        description="Dye",
+        default="None",
+        update=dye_updater,
+    )
+
+
 # endregion ###################################################################
 
 
@@ -2672,7 +2741,30 @@ class ZGSWTOR_PCS_OT_designer(Operator):
 # endregion ###################################################################
 
 
+# #############################################################################
+# region LOAD ARMOR SET
+# #############################################################################
 
+class ZGSWTOR_PCS_OT_ArmorSetLoader(Operator):
+    bl_label = "Load Armor Set To Slots"
+    bl_idname = "zgswtor.pcs_armor_set_loader"
+    bl_description = "Loads an Armor Set's items into the Designer's slots"
+    bl_options = {'REGISTER'}
+
+    @classmethod
+    def poll(cls, context):
+        checks = requirements_checks()
+        return checks["resources"]
+
+    def execute(self, context):
+        
+        bpy.context.window.cursor_set("WAIT")
+
+        pass
+
+        bpy.context.window.cursor_set("DEFAULT")
+
+        return {"FINISHED"}
 
 
 
@@ -2781,7 +2873,11 @@ classes = (
     ZGSWTOR_PCS_Sliders,
     ZGSWTOR_PCS_Sliders_Labels,
     ZGSWTOR_PCS_Sliders_Limits,
+    ZGSWTOR_PCS_Garment_Slots,
+    ZGSWTOR_PCS_Garment_Dyes,
+
     ZGSWTOR_PCS_OT_designer,
+    ZGSWTOR_PCS_OT_ArmorSetLoader,
     ZGSWTOR_PCS_OT_json_saver,
 )
 
@@ -2804,7 +2900,11 @@ def register():
     bpy.types.Scene.zgswtor_pcs_sliders        = PointerProperty(type=ZGSWTOR_PCS_Sliders)
     bpy.types.Scene.zgswtor_pcs_sliders_labels = PointerProperty(type=ZGSWTOR_PCS_Sliders_Labels)
     bpy.types.Scene.zgswtor_pcs_sliders_limits = PointerProperty(type=ZGSWTOR_PCS_Sliders_Limits)
+    bpy.types.Scene.zgswtor_pcs_slots          = PointerProperty(type=ZGSWTOR_PCS_Garment_Slots)
+    bpy.types.Scene.zgswtor_pcs_dyes           = PointerProperty(type=ZGSWTOR_PCS_Garment_Dyes)
     
+    
+
     bpy.types.Scene.zgswtor_pcs_interactive_mode = BoolProperty(
         name="Interactive Mode",
         description=(
@@ -2823,7 +2923,6 @@ def register():
             "\n"
             "This provides the old-style Player Characters' stylized skin textures\n"
             "while keeping all the new colors from the modernization available."
-            "\n"
             "\n"
             "Requires:\n"
             "• Setting in the SWTOR IO Tools preferences panel's Legacy Resources Directory field\n"
@@ -2849,6 +2948,7 @@ def register():
             "For example, Imperial Zabrak Sith Warrior's current skin color #5 was originally #4.\n"
             "SWTOR automatically re-adjusted the relevant sliders with Game Updates 7.7 and 7.7.1.\n"
             "\n"
+            "(The same issues regarding unlocks and CM items might apply, though)\n"
             "\n"
             "Requires:\n"
             "• Setting in the SWTOR IO Tools preferences panel's Legacy Resources Directory field\n"
@@ -2871,6 +2971,7 @@ def unregister():
     del bpy.types.Scene.zgswtor_pcs_sliders
     del bpy.types.Scene.zgswtor_pcs_sliders_labels
     del bpy.types.Scene.zgswtor_pcs_sliders_limits
+    del bpy.types.Scene.zgswtor_pcs_slots
     del bpy.types.Scene.zgswtor_pcs_interactive_mode
     del bpy.types.Scene.zgswtor_pcs_full_legacy_mode
     del bpy.types.Scene.zgswtor_pcs_mixed_legacy_mode

@@ -167,12 +167,14 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         sliders = context.scene.zgswtor_pcs_sliders
         sliders_labels = context.scene.zgswtor_pcs_sliders_labels
         sliders_limits = context.scene.zgswtor_pcs_sliders_limits
+        slots = context.scene.zgswtor_pcs_slots
+        dyes = context.scene.zgswtor_pcs_dyes
 
         heading = tool_section.column()
         heading.label(text="PLAYER CHARACTER DESIGNER")
 
         
-        tool_section.separator(type="LINE", factor=0.4)
+        # tool_section.separator(type="LINE", factor=0.4)
 
 
         # MENUS BLOCK
@@ -194,7 +196,7 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         split_col.prop(sliders, "pcs_species", text="")
         # split_col.prop(sliders, "pcs_bodytype", text="")
 
-        tool_section.separator(type="LINE", factor=0.4)
+        # tool_section.separator(type="LINE", factor=0.4)
 
 
         # SLIDERS BLOCK
@@ -228,8 +230,8 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         # the block's height constant and nice.
         # We are doing 10 lines instead of 9
         # to space Dark Side Corruption.
-        if labels_count < 10:
-            for l in range(10 - labels_count):
+        if labels_count < 9:
+            for l in range(9 - labels_count):
                 split_col.label(text="")
         
         split_col.label(text="Dark Side Corruption")
@@ -257,8 +259,8 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
 
 
         # Fill empty slider menu lines
-        if labels_count < 10:
-            for l in range(10 - labels_count):
+        if labels_count < 9:
+            for l in range(9 - labels_count):
                 split_col.label(text="")
 
         
@@ -269,40 +271,81 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         split_col_row.label(text="(0-5)")
 
 
+        # Legacy/Modern assets checkbox.
+
+        split = tool_section.split(factor=0.43, align=True)
+        left_split, right_split = split, split
+        left_split.prop(context.scene, "zgswtor_pcs_mixed_legacy_mode"  , text="Legacy Skins")
+        right_split.prop(context.scene, "zgswtor_pcs_full_legacy_mode", text="Full Legacy Mode")
+        split.enabled = checks["legacy_resources"]
+        split.alert = not checks["legacy_resources"]
+
+
+        # GARMENTS BLOCK
+
+        _GARMENT_SLOTS = {
+            'appSlotChest':  "Chest",
+            'appSlotFace':   "Head",
+            'appSlotLeg':    "Legs",
+            'appSlotBoot':   "Boots",
+            'appSlotWaist':  "Waist",
+            'appSlotBracer': "Bracers",
+            'appSlotHand':   "Hands",
+        }
+
+        tool_section.separator(type="LINE", factor=0.4)
+        
+        split=tool_section.split(factor=0.46,align=False)
+        left_split, right_split = split, split
+        
+        left_split.operator("zgswtor.pcs_armor_set_loader",text="Load Armor Set")
+        right_split.prop(slots, "armor_set", text="")
+        
+        
+        split=tool_section.split(factor=0.2,align=True)
+        left_split, right_split = split.column(align=True), split.column(align=True)
+        
+        for slot_name in _GARMENT_SLOTS.keys():
+            
+            left_split.label(text=_GARMENT_SLOTS[slot_name])
+            left_split.label()
+            left_split.separator(type="SPACE", factor=0.5)
+            
+            right_split.prop(slots, slot_name, text="")
+            right_split.prop(dyes, slot_name, text="Dye")
+            right_split.separator(type="SPACE", factor=0.5)
+        
+        
+        
+        
+        
+        
         # CHECKBOXES AND BUTTONS BLOCK
 
         tool_section.separator(type="LINE", factor=0.4)
 
         # Interactive Mode checkbox.
         split = tool_section.split(factor=labels_width_fac)
+        split_left, split_right = split.row(), split.row()
+        
+        split_left.enabled = checks["swtor_io_tools"] and checks["resources"]
+        split_left.alert = not split.enabled
 
-        split_row = split.row()
-        split_row.enabled = checks["swtor_io_tools"] and checks["resources"]
-        split_row.alert = not split.enabled
-
-        split_row.prop(context.scene, "zgswtor_pcs_interactive_mode", text="Interactive Mode")
-        split_row.enabled = checks["swtor_io_tools"] and checks["resources"]
-        split_row.alert = not split.enabled
+        split_left.prop(context.scene, "zgswtor_pcs_interactive_mode", text="Interactive Mode")
+        split_left.enabled = checks["swtor_io_tools"] and checks["resources"]
+        split_left.alert = not split.enabled
 
 
-        # Legacy/Modern assets checkbox.
 
-        legacy_checkbox_col = tool_section.column(align=True)
-        legacy_checkbox_col.prop(context.scene, "zgswtor_pcs_mixed_legacy_mode"  , text="Use Legacy Textures")
-        legacy_checkbox_col.prop(context.scene, "zgswtor_pcs_full_legacy_mode", text="Full Legacy Characters Mode")
-        legacy_checkbox_col.enabled = checks["legacy_resources"]
-        legacy_checkbox_col.alert = not checks["legacy_resources"]
-
-        tool_section.separator(type="LINE", factor=0.4)
+        # tool_section.separator(type="LINE", factor=0.4)
                 
         
 
     
         # Assemble button bound to the operator; scale_y enlarges it.
-        split_row = split.row()
-        split_row.scale_y = 1.8
-        split_row.operator("zgswtor.pcs_designer", text="Assemble")
-        split_row.enabled = not context.scene.zgswtor_pcs_interactive_mode
+        split_right.scale_y = 1.8
+        split_right.operator("zgswtor.pcs_designer", text="Assemble")
+        split_right.enabled = not context.scene.zgswtor_pcs_interactive_mode
         
         # Save as JSON button
         save_json_row = tool_section.row()
