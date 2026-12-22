@@ -1,29 +1,28 @@
 '''
 Assembler of SWTOR Player Characters in their underwear
-
-Pending: see if https://b3d.interplanety.org/en/dynamically-setting-the-max-and-min-values-%E2%80%8B%E2%80%8Bfor-a-custorm-property-in-the-blender-python-api/
-can be used for dynamic sliders limits setting.
 '''
 
+# Blender modules imports
 import bpy
 from bpy.app.handlers import persistent
-
 from bpy.props import IntProperty, EnumProperty, PointerProperty, StringProperty, BoolProperty
 from bpy.types import Operator, PropertyGroup
-
 from bpy.path import ensure_ext
 from bpy_extras.io_utils import ExportHelper
 
+# Default Python modules imports
 import zipfile
-
 import xml.etree.ElementTree as ET
 import json
-
 import os
 from pathlib import Path
 import shutil
+import time
 
-from .addon_utils.python.gral import load_xml_file
+# This add-on's modules imports
+from .addon_utils_python.gral import load_xml_file, load_json_file
+from .addon_utils_blender.gral import get_cache_dir
+from .addon_utils_swtor.gral import swtor_stb_to_dict
 
 
 from .addon_checks import requirements_checks
@@ -35,11 +34,19 @@ from .addon_checks import requirements_checks
 
 ADDON_FOLDER     = Path(__file__).resolve().parent
 
-# Add-on's folders for diverse auxilliary data (Jedipedia, PugTools, etc.).
-ADDON_RESOURCES  = ADDON_FOLDER / "addon_swtor_data"
+# We are placing here the Legacy nodes data, which won't ever change.
+ADDON_SWTOR_DATA = ADDON_FOLDER / "addon_swtor_data"
+
+# We use this one for the temporary JSON files we pass to the IO Tools
+# to generate the characters.
 ADDON_TEMP_FILES = ADDON_FOLDER / "addon_temp_files"
 
-# For passing objects that could have associated .clo files
+# We place here the data parsed from the assets extraction (_SWTOR-DATA).
+ADDON_CACHE_DIR = get_cache_dir(subfolder="pcs_designer")
+
+# -----------------------------------------------------------------------------
+
+# For passing objects that could have associated .clo files.
 clo_heads = []
 clo_hairs = []
 
@@ -59,7 +66,7 @@ _BODYTYPE_CODES = {
     }
 
 # Names of the Character Creator's sliders.
-_SLIDERS_NAMES = (
+_SLIDERS_SLOTS = (
     'appSlotHead',
     'appSlotAge',
     'appSlotComplexion',
@@ -80,7 +87,6 @@ _GARMENT_SLOTS = (
     'appSlotLeg',
     'appSlotWaist',
 )
-
 
 # endregion ###################################################################
 
@@ -134,6 +140,9 @@ def delete_collection_recursive(collection):
 
     Objects linked to multiple collections are fully removed from the
     file (not just unlinked from this hierarchy).
+    
+    Used for purging the collections that calling the IO Tools add-on's
+    PC json data creates between character creation refreshes.
     """
 
     # Recurse into children first. Iterate over a copy of the list because
@@ -168,10 +177,11 @@ def delete_collection_recursive(collection):
 # that will fill _SWTOR_DATA
 # -----------------------------------------------------------------------------
 
-def load_swtor_bundled_data():
+def load_swtor_information():
     '''
-    Loads any needed SWTOR data in this add-on's addon_swtor_data subfolder
-    to the _SWTOR_DATA "constant".
+    Loads and parses nodes and stb files' data and stores it all 
+    in a _SWTOR_DATA "constant", which gets cached to storage and
+    reused in every session until a game update demands regeneration.
     '''
     print('Start loading SWTOR JSON data')
     
@@ -179,99 +189,205 @@ def load_swtor_bundled_data():
     
     global _SWTOR_DATA
 
+    # Try finding and loading a cached data file first
+    if os.path.isfile(ADDON_CACHE_DIR + "/swtor_data.json"):
+        with open(ADDON_CACHE_DIR + "/swtor_data.json", 'r') as json_file:
+            print("\n\nLoading parsed SWTOR data from persistent storage")
+            time_start = time.time()
+            _SWTOR_DATA = json.load(json_file)
+            time_finish = time.time()
+            print(f"Data loaded in {time_finish - time_start} s.")
+    else:
+        _SWTOR_DATA = {}
+
+
     if not _SWTOR_DATA:
-
-        # Load pcs nodes exported by PugTools' Node Browser
-        print('Loading pcs nodes')
-        pcs_nodes = {}
-        zip_path = ADDON_RESOURCES / "pcs_nodes.zip"
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            for file_path in archive.namelist():
-                with archive.open(file_path) as file:
-                    data = json.load(file)
-                if "name" in data:
-                    key = data["name"]
-                    pcs_nodes[key] = data["data"]
-            _SWTOR_DATA['pcs_nodes'] = pcs_nodes
-
-        # Load legacy pcs nodes exported by PugTools' Node Browser.
-        # As it is not that costly, I'm loading them no matter if
-        # there is no legacy folder selected. That avoids the issue
-        # of having to call this function if a legacy folder is
-        # assigned in IO Tools in the middle of a session.
-        print('Loading legacy pcs nodes')
-        pcs_nodes = {}
-        zip_path = ADDON_RESOURCES / "legacy_pcs_nodes.zip"
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            for file_path in archive.namelist():
-                with archive.open(file_path) as file:
-                    data = json.load(file)
-                if "name" in data:
-                    key = data["name"]
-                    pcs_nodes[key] = data["data"]
-            _SWTOR_DATA['legacy_pcs_nodes'] = pcs_nodes
-
-
-
-        # Load dynamic nodes exported by PugTools' Node Browser
-        print('Loading dynamic nodes')
-        dynamic_nodes = {}
-        zip_path = ADDON_RESOURCES / "dynamic_nodes.zip"
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            for file_path in archive.namelist():
-                with archive.open(file_path) as file:
-                    data = json.load(file)
-                if "name" in data:
-                    key = data["name"]
-                    dynamic_nodes[key] = data["data"]
-            _SWTOR_DATA['dynamic_nodes'] = dynamic_nodes
         
-        # Load legacy dynamic nodes exported by PugTools' Node Browser.
-        # As it is not that costly, I'm loading them no matter if
-        # there is no legacy folder selected. That avoids the issue
-        # of having to call this function if a legacy folder is
-        # assigned in IO Tools in the middle of a session.
-        print('Loading legacy dynamic nodes')
-        dynamic_nodes = {}
-        zip_path = ADDON_RESOURCES / "legacy_dynamic_nodes.zip"
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            for file_path in archive.namelist():
-                with archive.open(file_path) as file:
-                    data = json.load(file)
-                if "name" in data:
-                    key = data["name"]
-                    dynamic_nodes[key] = data["data"]
-            _SWTOR_DATA['legacy_dynamic_nodes'] = dynamic_nodes
-            
-            
-            
-        # Load pcs strings (for labelling the sliders.
-        # We assume they haven't changed through versions,
-        # only increased in number).
-        print('Loading pcs labels')
-        pcs_labels = {}
-        zip_path = ADDON_RESOURCES / "pcs.zip"
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            with archive.open("pcs.json") as file:
-                pcs_labels = json.load(file)
-            _SWTOR_DATA['pcs_labels'] = pcs_labels
+        # Setting up required functions, resources data directories, etc.
+        print("\n\nReady game data readers")
 
+        from .addon_utils_swtor.node_cache import build_index, dump, filter_index
+        from .addon_utils_swtor.gom_decode import decode_node
+        from .addon_utils_swtor.gom_schema import load_schema, names_from_jedipedia
+        from .addon_utils_swtor.stb_decode import decode_stb
+
+        swtor_io_tools_prefs = bpy.context.preferences.addons["swtor_io_tools"].preferences
+        swtor_resources_dir = getattr(swtor_io_tools_prefs, "swtor_resources_dir")
+        swtor_legacy_resources_dir = getattr(swtor_io_tools_prefs, "swtor_legacy_resources_dir")
+        
+        bucket_dir = os.path.join(swtor_resources_dir, "systemgenerated/buckets")
+        client_gom = os.path.join(swtor_resources_dir, "systemgenerated/client.gom")
+        
+        jedipedia_client_gom = ADDON_FOLDER / 'addon_utils_swtor' / 'client_gom.json'
+
+
+
+        # STRINGS DATA.
+        # =============
+        # REMINDER: the strings' keys are int, not str.
+        
+
+        # Load pcs strings.
+        # -----------------
+        # For labelling the sliders, bith current and legacy
+        # (we assume they haven't changed through versions,
+        # only increased in number).
+        print('\n\nLoading pcs labels')
+        _SWTOR_DATA['pcs_labels'] = decode_stb(swtor_resources_dir + "/en-us/str/pcs.stb", str_keys=True)
+
+        # Load itm strings.
+        # -----------------
+        # For handling armor gear's in-game names.
+        # We need also a reversed keys:values version.
+        print('\n\nLoading itm labels')
+        _SWTOR_DATA['itm_labels'] = decode_stb(swtor_resources_dir + "/en-us/str/itm.stb", str_keys=True)
+
+
+
+        # NODES DATA.
+        # ===========
+
+        # Load programmer-friendly node fields names schema
+        # to be used by decode_node()
+        schema = load_schema(client_gom)
+        schema.add_name_sources(names_from_jedipedia(jedipedia_client_gom))
+
+
+        # Load pcs nodes.
+        # ---------------
+        print('\n\nSelecting pcs nodes')
+        bucketed_nodes_filtered_by_fqn_idx = build_index(bucket_dir, fqn_filter="pcs.")
+        
+        print('\nLoading pcs nodes')
+        amount  = len(bucketed_nodes_filtered_by_fqn_idx)
+        amount_length = len(str(amount))
+        count  = 0
+        
+        nodes_data = {}
+        
+        for node_fqn in bucketed_nodes_filtered_by_fqn_idx.keys():
+            # These blank "….index" nodes seem to happen
+            # in some node trees without any logic, so,
+            # we better have this covered.
+            if node_fqn.endswith(".index"):
+                continue
+
+            count += 1
+            count_length = len(str(count))
+            print(f"{count: >{amount_length}} of {amount} - {node_fqn}")
+            
+            node_payload = dump(bucket_dir, node_fqn, index=bucketed_nodes_filtered_by_fqn_idx, strip_pad=False)
+            node_data = decode_node(node_payload, schema=schema)
+            nodes_data[node_fqn] = node_data
+            
+        _SWTOR_DATA['pcs_nodes'] = nodes_data
+        
+
+        # Load dynamic nodes.
+        # -------------------
+        print('\n\nLoading dynamic nodes')
+
+        bucketed_nodes_filtered_by_fqn_idx = build_index(bucket_dir, fqn_filter="dynamic.")
+        amount  = len(bucketed_nodes_filtered_by_fqn_idx)
+        amount_length = len(str(amount))
+        count  = 0
+
+        nodes_data = {}
+        
+        for node_fqn in bucketed_nodes_filtered_by_fqn_idx.keys():
+            # These blank "….index" nodes seem to happen
+            # in some node trees without any logic, so,
+            # we better have this covered.
+            if node_fqn.endswith(".index"):
+                continue
+
+            count += 1
+            count_length = len(str(count))
+            print(f"{count: >{amount_length}} of {amount} - {node_fqn}")
+            
+            node_payload = dump(bucket_dir, node_fqn, index=bucketed_nodes_filtered_by_fqn_idx, strip_pad=False)
+            node_data = decode_node(node_payload, schema=schema)
+            nodes_data[node_fqn] = node_data
+            
+        _SWTOR_DATA['dynamic_nodes'] = nodes_data
 
 
         # Load appAlignmentAppearancePrototype node (dark side corruption).
-        # We assume they haven't changed through versions
-        # since Nautolan were added to playable species.
-        print('Loading Dark Side Corruption appearance node')
-        pcs_labels = {}
-        zip_path = ADDON_RESOURCES / "appAlignmentAppearancePrototype.zip"
+        # -----------------------------------------------------------------
+        print('\n\nLoading Dark Side Corruption appearance node')
+        
+        bucketed_node = build_index(bucket_dir, fqn_filter="appAlignmentAppearancePrototype", match="exact")
+        
+        node_payload = dump(bucket_dir, "appAlignmentAppearancePrototype", index=bucketed_node, strip_pad=False)
+        node_data = decode_node(node_payload, schema=schema)
+            
+        _SWTOR_DATA['appAlignmentAppearancePrototype'] = node_data
+
+            
+
+        # LEGACY NODES DATA.
+        # ==================
+
+        # Load legacy pcs nodes.
+        # ----------------------
+        # They were exported as JSON out of parsing Game Update 7.5's
+        # resources folder's buckets with the same decoder we are using
+        # on current SWTOR releases' ones, so that their formats match.
+        # 
+        # As it is not that costly, I'm loading them no matter if
+        # there is no legacy folder selected.
+        print('\n\nLoading legacy pcs nodes')
+        nodes_data = {}
+        zip_path = ADDON_SWTOR_DATA / "legacy_pcs_nodes.zip"
+        
         with zipfile.ZipFile(zip_path, "r") as archive:
-            with archive.open("appAlignmentAppearancePrototype.json") as file:
-                appAlignmentAppearancePrototype_node = json.load(file)
-            _SWTOR_DATA['appAlignmentAppearancePrototype'] = appAlignmentAppearancePrototype_node
+            for file_path in archive.namelist():
+                if file_path.endswith("/"):  # omit directory entries
+                    continue
+                with archive.open(file_path) as file:
+                    data = json.load(file)
+                    key = Path(file_path).stem
+                    nodes_data[key] = data
+                    
+            _SWTOR_DATA['legacy_pcs_nodes'] = nodes_data
+
+
+        # Load legacy dynamic nodes.
+        # --------------------------
+        # They were exported as JSON out of parsing Game Update 7.5's
+        # resources folder's buckets with the same decoder we are using
+        # on current SWTOR releases' ones, so that their formats match.
+        # 
+        # As it is not that costly, I'm loading them no matter if
+        # there is no legacy folder selected.
+        print('\n\nLoading legacy dynamic nodes')
+        nodes_data = {}
+        zip_path = ADDON_SWTOR_DATA / "legacy_dynamic_nodes.zip"
+        
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            for file_path in archive.namelist():
+                if file_path.endswith("/"):  # omit directory entries
+                    continue
+                with archive.open(file_path) as file:
+                    data = json.load(file)
+                    key = Path(file_path).stem
+                    nodes_data[key] = data
+                    
+            _SWTOR_DATA['legacy_dynamic_nodes'] = nodes_data
+
+
+        print('\n\nSWTOR data parsed')
 
 
 
-    print('SWTOR data loaded')
+
+        # Save parsed data as a JSON file for reuse
+        with open(ADDON_CACHE_DIR + "/swtor_data.json", 'w') as json_file:
+            print("\nSaving parsed SWTOR data to persistent storage for further sessions")
+            time_start = time.time()
+            json.dump(_SWTOR_DATA, json_file)
+            time_finish = time.time()
+            print(f"Data saved in {time_finish - time_start} s.")
     
 
 def load_swtor_xml_data():
@@ -293,11 +409,6 @@ def load_swtor_xml_data():
     _SWTOR_DATA['root_xml_head']        = load_xml_file( os.path.join(swtor_resources_dir, 'art/dynamic/head/index.xml')       )
     _SWTOR_DATA['root_xml_hair']        = load_xml_file( os.path.join(swtor_resources_dir, 'art/dynamic/hair/index.xml')       )
     _SWTOR_DATA['root_xml_facehair']    = load_xml_file( os.path.join(swtor_resources_dir, 'art/dynamic/facehair/index.xml')   )
-
-
-
-
-
 
 
 def get_matfile_data(mat_filepath):
@@ -351,9 +462,7 @@ def get_matfile_data(mat_filepath):
         if 'DirectionMap' not in mat_inputs:
             mat_inputs['DirectionMap'] = {'value': "/art/defaultassets/black"}
         
-    # if not 'UsesAnimatedWrinkles' in mat_inputs:
-    #     mat_inputs['animatedWrinkleMap']  = {'value': "/art/defaultassets/flat_w"}
-    #     mat_inputs['animatedWrinkleMask'] = {'value': "/art/defaultassets/flat_w"}
+    # 'UsesAnimatedWrinkles' is handled directly in the relevant head object and materials processing code.
     
     return mat_inputs
     
@@ -570,10 +679,7 @@ def parse_pcs_node_and_sliders(self, context):
 
     # list of body types' sublists of head objects's appPcsCustomizationSlots.
     # They aren't in a fixed order: we'll use appPcsSkeletonDisplayList's IDs to get them by their body types.
-    appPcsHeadSkeletonMap = pcs_node['appPcsHeadSkeletonMap']
-    #       Auxilliary dict to be able to select the appPcsHeadSkeletonMap items per appPcsSkeletonDisplayList body type key.
-    appPcsHeadSkeletonMap_indexed = {elem['key']:elem for elem in appPcsHeadSkeletonMap}
-    
+    appPcsHeadSkeletonMap = pcs_node['appPcsHeadSkeletonMap']    
     
     # List of Player Character's sliders applicable to their class/gender/species combination
     # and each of their positions'appPcsCustomizationSlots' IDs.
@@ -584,8 +690,6 @@ def parse_pcs_node_and_sliders(self, context):
     # List of all appearance entries' in the pcs node (with final Models and materials IDs, etc.)
     # that all our traversing through the pcs node and selecting will ultimately lead to.
     appPcsCustomizationSlots = pcs_node['appPcsCustomizationSlots']
-    #       Auxilliary dict to make appPcsHeadSkeletonMap lookups faster.
-    appPcsCustomizationSlots_indexed = {elem['key']:elem for elem in appPcsCustomizationSlots}
 
     # -------------------------------
     # SLIDER LABELS DATA FOR THE GUI:
@@ -593,8 +697,6 @@ def parse_pcs_node_and_sliders(self, context):
 
     # List of sliders' UI strings' IDs that map to the pcs.zip file (JSONized pcs.stb). 
     appPcsCustomizationSlotNameIds = pcs_node['appPcsCustomizationSlotNameIds']
-    #       Auxilliary dict to make appPcsCustomizationSlotNameIds lookups faster.
-    appPcsCustomizationSlotNameIds_indexed = {elem['key']:elem for elem in appPcsCustomizationSlotNameIds}
     
     # --------------------------------------------------------------------------------------------------
 
@@ -605,8 +707,8 @@ def parse_pcs_node_and_sliders(self, context):
     # Clear slider_labels. They will be refilled with
     # only the ones for the chosen class/gender/species.
     # Unlabelled sliders will be hidden by the GUI.
-    for slider_name in _SLIDERS_NAMES:
-        setattr(sliders_labels, slider_name, "")
+    for slider_slot in _SLIDERS_SLOTS:
+        setattr(sliders_labels, slider_slot, "")
 
 
 
@@ -626,7 +728,7 @@ def parse_pcs_node_and_sliders(self, context):
     # HEAD SLIDER PROCESSING
     
     # List of ami IDs asociated to this node and bodytype's heads        
-    list_of_customization_ids_for_head_slider = appPcsHeadSkeletonMap_indexed[ bt_ids[str(sliders.pcs_bodytype)] ] ['value']
+    list_of_customization_ids_for_head_slider = appPcsHeadSkeletonMap[ bt_ids[str(sliders.pcs_bodytype)] ]
     
     
     # Get head slider values' upper limit.
@@ -639,7 +741,7 @@ def parse_pcs_node_and_sliders(self, context):
 
     # Get the head's appPcsCustomizationSlots ID.
     ami_ids['appSlotHead']  = list_of_customization_ids_for_head_slider[int( sliders.appSlotHead ) - 1]
-    ami_data['appSlotHead'] = appPcsCustomizationSlots_indexed[ ami_ids['appSlotHead'] ]
+    ami_data['appSlotHead'] = appPcsCustomizationSlots[ ami_ids['appSlotHead'] ]
 
 
 
@@ -649,38 +751,38 @@ def parse_pcs_node_and_sliders(self, context):
     # (IT ONLY CONTAINS THE SLOTS ACTUALLY IN USE FOR THE SPECIES AND GENDER).
     # Instead of using an aux indexed dict version of this list, it is cheaper to loop through it
     # as it is only read once (if we make this add-on interactive that could change).
-    for elem in appPcsSliderMap:
-        if elem['key'] == ami_ids['appSlotHead']:
-            existing_slots = elem['value']
+    for key, value in appPcsSliderMap.items():
+        if key == ami_ids['appSlotHead']:
+            existing_slots = value
             # (Create an aux indexed dict version of this existing_slots list,
             # as we would have to loop through it several times otherwise).
-            existing_slots_indexed = {elem['key']:elem['value'] for elem in existing_slots}
+            existing_slots_indexed = {key:value for key, value in existing_slots.items()}
             break
 
     
     # With the list of slots we get the lists of appPcsCustomizationSlots ID that each of those hold.
-    for slider_name in _SLIDERS_NAMES:
-        if slider_name in existing_slots_indexed:
-            list_of_customization_ids_for_head_slider = existing_slots_indexed[slider_name]
+    for slider_slot in _SLIDERS_SLOTS:
+        if slider_slot in existing_slots_indexed:
+            list_of_customization_ids_for_head_slider = existing_slots_indexed[slider_slot]
             
             # Get max slider values' limits and set slider to max if exceeded.
-            sliders_limits[slider_name] = len(list_of_customization_ids_for_head_slider)
-            if getattr(sliders, slider_name) > sliders_limits[slider_name]:
-                setattr(sliders, slider_name, sliders_limits[slider_name])
+            sliders_limits[slider_slot] = len(list_of_customization_ids_for_head_slider)
+            if getattr(sliders, slider_slot) > sliders_limits[slider_slot]:
+                setattr(sliders, slider_slot, sliders_limits[slider_slot])
 
             # Get ami data
-            ami_ids[slider_name]  = list_of_customization_ids_for_head_slider[ int(getattr(sliders, slider_name)) - 1 ]
-            ami_data[slider_name] = appPcsCustomizationSlots_indexed[ ami_ids[slider_name] ]
+            ami_ids[slider_slot]  = list_of_customization_ids_for_head_slider[ int(getattr(sliders, slider_slot)) - 1 ]
+            ami_data[slider_slot] = appPcsCustomizationSlots[ ami_ids[slider_slot] ]
 
             
             # LABELLING OF THE SLIDERS HAPPENS HERE:
-            slider_label = _SWTOR_DATA["pcs_labels"][ str(appPcsCustomizationSlotNameIds_indexed[slider_name]['value']) ]
-            setattr(sliders_labels, slider_name, slider_label)
+            slider_label = _SWTOR_DATA["pcs_labels"][ appPcsCustomizationSlotNameIds[slider_slot] ]
+            setattr(sliders_labels, slider_slot, slider_label)
         else:
-            setattr(sliders_labels, slider_name, "")
+            setattr(sliders_labels, slider_slot, "")
             
     # Don't forget to label the head.
-    slider_label = _SWTOR_DATA["pcs_labels"][ str(appPcsCustomizationSlotNameIds_indexed["appSlotHead"]['value']) ]
+    slider_label = _SWTOR_DATA["pcs_labels"][ appPcsCustomizationSlotNameIds["appSlotHead"] ]
     setattr(sliders_labels, "appSlotHead", slider_label)
 
 
@@ -694,7 +796,7 @@ def parse_pcs_node_and_sliders(self, context):
 
 
 
-# region ONCE AFTER REG
+# region RUN ONCE AFTER REGISTER
 def _run_once_after_register_or_new_doc():
     '''
     Launches this module's parse_pcs_node_and_sliders fn once
@@ -861,9 +963,9 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     else:
         ds_corruption = True
         if "nautolan" not in getattr(sliders, 'pcs_species'):
-            appAlignmentAppearance_data = _SWTOR_DATA['appAlignmentAppearancePrototype']['data']['appAlignmentAppearanceDefaults'][ds_corruption_idx - 1]
+            appAlignmentAppearance_data = _SWTOR_DATA['appAlignmentAppearancePrototype']['appAlignmentAppearanceDefaults'][ds_corruption_idx - 1]
         else:
-            appAlignmentAppearance_data = _SWTOR_DATA['appAlignmentAppearancePrototype']['data']['appAlignmentAppearanceSpeciesOverrides'][0]['value'][ds_corruption_idx - 1]['value']
+            appAlignmentAppearance_data = _SWTOR_DATA['appAlignmentAppearancePrototype']['appAlignmentAppearanceSpeciesOverrides'][0][ds_corruption_idx - 1]
             
         ds_appSkinHueAdjust               = appAlignmentAppearance_data.get('appSkinHueAdjust', 1)
         ds_appSkinSaturationAdjust        = appAlignmentAppearance_data.get('appSkinSaturationAdjust', 1)
@@ -909,7 +1011,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotSkinColor' not in ami_data:
         dynamic_skincolor = ""
     else:
-        data = ami_data['appSlotSkinColor']['value']
+        data = ami_data['appSlotSkinColor']
         appAppearanceSlotModelID = data['appAppearanceSlotModelID']
         
         asset = _SWTOR_DATA['root_xml_skincolor'].find(f"./Asset[ID='{appAppearanceSlotModelID}']")
@@ -925,7 +1027,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotEyeColor' not in ami_data:
         dynamic_eyecolor = ""
     else:
-        data = ami_data['appSlotEyeColor']['value']
+        data = ami_data['appSlotEyeColor']
         appAppearanceSlotModelID = data['appAppearanceSlotModelID']
         
         # If Dark Side Corruption, get alternate dynamic.eyecolor node info. 
@@ -945,7 +1047,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotHairColor' not in ami_data:
         dynamic_haircolor = ""
     else:
-        data = ami_data['appSlotHairColor']['value']
+        data = ami_data['appSlotHairColor']
         appAppearanceSlotModelID = data['appAppearanceSlotModelID']
         
         asset = _SWTOR_DATA['root_xml_haircolor'].find(f"./Asset[ID='{appAppearanceSlotModelID}']")
@@ -967,7 +1069,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotAge' not in ami_data:
         age_basefile = "/art/defaultassets/default_age.dds"
     else:
-        data = ami_data['appSlotAge']['value']
+        data = ami_data['appSlotAge']
         appAppearanceSlotModelID = data['appAppearanceSlotModelID']
         
         asset = _SWTOR_DATA['root_xml_age'].find(f"./Asset[ID='{appAppearanceSlotModelID}']")
@@ -979,7 +1081,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotComplexion' not in ami_data:
         complexion_basefile = "/art/defaultassets/white.dds"
     else:
-        data = ami_data['appSlotComplexion']['value']
+        data = ami_data['appSlotComplexion']
         appAppearanceSlotModelID = data['appAppearanceSlotModelID']
                 
         asset = _SWTOR_DATA['root_xml_complexion'].find(f"./Asset[ID='{appAppearanceSlotModelID}']")
@@ -1006,7 +1108,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotFacePaint' not in ami_data:
         facepaint_basefile = "/art/defaultassets/default_facepaint.dds"
     else:
-        data = ami_data['appSlotFacePaint']['value']
+        data = ami_data['appSlotFacePaint']
         appAppearanceSlotModelID = data['appAppearanceSlotModelID']
         
         asset = _SWTOR_DATA['root_xml_facepaint'].find(f"./Asset[ID='{appAppearanceSlotModelID}']")
@@ -1022,7 +1124,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     # region Process Objects
 
     # Process appSlotHead
-    data = ami_data['appSlotHead']['value']
+    data = ami_data['appSlotHead']
     appAppearanceSlotModelID	    = data['appAppearanceSlotModelID']
     appAppearanceSlotMaterialIndex  = data['appAppearanceSlotMaterialIndex']
     appAppearanceSlotAttachments	= data['appAppearanceSlotAttachments']  # Probably never used for PC heads.
@@ -1062,6 +1164,12 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     head_material_filepath = head_material.get("filename")
     head_material_filepath = process_wildcards(head_material_filepath, bodytype_code)
     head_material_data = get_matfile_data(os.path.normpath( f'{swtor_resources_variable_folderpath}{head_material_filepath}') )
+    if not 'UsesAnimatedWrinkles' in head_material_data:  # This wouldn't be necessary with a better JSON composer
+        head_material_data['UsesAnimatedWrinkles'] = {'type': 'bool', 'value': 'False', 'variable': None}
+    if head_material_data['UsesAnimatedWrinkles']['value'] == 'False':
+        head_material_data['animatedWrinkleMap']   = {'type': 'texture', 'value': '/art/defaultassets/flat_w', 'variable': None}
+        head_material_data['animatedWrinkleMask']  = {'type': 'texture', 'value': "/art/defaultassets/flat_w", 'variable': None}
+
     
     head_material_index = asset.find("SkinMaterialIndex").text
     head_hue_index = asset.find("SkinHueIndex").text
@@ -1071,7 +1179,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
         head_material_data = merge_mat_dynamic_node_data(head_material_data, dynamic_skincolor, head_material_index)
 
     if ds_corruption:
-        palette = head_material_data["palette1"]['value']
+        palette = head_material_data['palette1']['value']
         palette = [float(elem) for elem in palette]  # turn its elements from str to float temporarily
         
         # hue = H × SkinHueMultiplier
@@ -1086,7 +1194,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
         # contrast = C × SkinContrastMultiplier
         palette[3] = palette[3] * ds_appSkinContrastMultiplier
         
-        head_material_data["palette1"]['value'] = [str(elem) for elem in palette]  # turn its elements back to str
+        head_material_data['palette1']['value'] = [str(elem) for elem in palette]  # turn its elements back to str
         # palette = [str(elem) for elem in palette]  # turn its elements back to str
 
 
@@ -1107,7 +1215,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
             skinmaterials_data[slot] = merge_mat_dynamic_node_data(skinmaterials_data[slot], dynamic_skincolor)
             
             if ds_corruption:
-                palette = skinmaterials_data[slot]["palette1"]['value']
+                palette = skinmaterials_data[slot]['palette1']['value']
                 palette = [float(elem) for elem in palette]  # turn its elements from str to float temporarily
                 
                 # hue = H × SkinHueMultiplier
@@ -1122,7 +1230,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
                 # contrast = C × SkinContrastMultiplier
                 palette[3] = palette[3] * ds_appSkinContrastMultiplier
                 
-                skinmaterials_data[slot]["palette1"]['value'] = [str(elem) for elem in palette]  # turn its elements back to str
+                skinmaterials_data[slot]['palette1']['value'] = [str(elem) for elem in palette]  # turn its elements back to str
                 # palette = [str(elem) for elem in palette]  # turn its elements back to str
                 
           
@@ -1253,7 +1361,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotHair' not in ami_data:  # bald PCs
         hair_models = None  # This will signal to skipe adding it to the JSON data
     else:
-        data = ami_data['appSlotHair']['value']
+        data = ami_data['appSlotHair']
         appAppearanceSlotModelID	    = data['appAppearanceSlotModelID']
         appAppearanceSlotMaterialIndex  = data['appAppearanceSlotMaterialIndex']
         appAppearanceSlotAttachments	= data['appAppearanceSlotAttachments']  # specific attachments to use
@@ -1315,7 +1423,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     if 'appSlotFaceHair' not in ami_data:  # PCs without beards or other facial elements
         facehair_models = None  # This will signal to skipe adding it to the JSON data
     else:
-        data = ami_data['appSlotFaceHair']['value']
+        data = ami_data['appSlotFaceHair']
         appAppearanceSlotModelID	    = data['appAppearanceSlotModelID']
         appAppearanceSlotMaterialIndex  = data['appAppearanceSlotMaterialIndex']
         appAppearanceSlotAttachments	= data['appAppearanceSlotAttachments']  # specific attachments to use
@@ -1402,577 +1510,10 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     ]
 
     
-    # head + eye
-    # -------------------------------
-    paths_data += [
-        {
-            "slotName": "head",
-            "models": head_models,
-            "materialInfo": {
-                "matPath": head_material_filepath,
-                "ddsPaths": {
-                    "paletteMap":           head_material_data["PaletteMap"]["value"] + ".dds",
-                    "paletteMaskMap":       head_material_data["PaletteMaskMap"]["value"] + ".dds",
-                    "diffuseMap":           head_material_data["DiffuseMap"]["value"] + ".dds",
-                    "glossMap":             head_material_data["GlossMap"]["value"] + ".dds",
-                    "rotationMap":          head_material_data["RotationMap1"]["value"] + ".dds",
-                    "ageMap":               age_basefile,
-                    "complexionMap":        complexion_basefile,
-                    "facepaintMap":         facepaint_basefile,
-                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                    # WrinkleMaps have "variable" maps, but naming scheme seems 
-                    # Consistent enough for the parser to deduce them with just these:
-                    "directionMap":         head_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
-                    "animatedWrinkleMap":   head_material_data["animatedWrinkleMap"]["value"] + ".dds",
-                    "animatedWrinkleMask":  head_material_data["animatedWrinkleMask"]["value"] + ".dds",
-                },
-                "otherValues": {
-                    "derived": head_material_data["Derived"],
-                    "flush": [
-                        head_material_data["FlushTone"]["value"][0],
-                        head_material_data["FlushTone"]["value"][1],
-                        head_material_data["FlushTone"]["value"][2],
-                    ],
-                    "fleshBrightness": head_material_data["FleshBrightness"]["value"],
-                    "palette1": [
-                        head_material_data["palette1"]["value"][0],
-                        head_material_data["palette1"]["value"][1],
-                        head_material_data["palette1"]["value"][2],
-                        head_material_data["palette1"]["value"][3],
-                    ],
-                    "palette2": [
-                        head_material_data["palette2"]["value"][0],
-                        head_material_data["palette2"]["value"][1],
-                        head_material_data["palette2"]["value"][2],
-                        head_material_data["palette2"]["value"][3],
-                    ],
-                    "palette1Specular": [
-                        head_material_data["palette1Specular"]["value"][0],
-                        head_material_data["palette1Specular"]["value"][1],
-                        head_material_data["palette1Specular"]["value"][2],
-                    ],
-                    "palette2Specular": [
-                        head_material_data["palette2Specular"]["value"][0],
-                        head_material_data["palette2Specular"]["value"][1],
-                        head_material_data["palette2Specular"]["value"][2],
-                    ],
-                    "palette1MetallicSpecular": [
-                        head_material_data["palette1MetallicSpecular"]["value"][0],
-                        head_material_data["palette1MetallicSpecular"]["value"][1],
-                        head_material_data["palette1MetallicSpecular"]["value"][2],
-                    ],
-                    "palette2MetallicSpecular": [
-                        head_material_data["palette2MetallicSpecular"]["value"][0],
-                        head_material_data["palette2MetallicSpecular"]["value"][1],
-                        head_material_data["palette2MetallicSpecular"]["value"][2],
-                    ],
-                    "materialSkinIndex": head_material_index  # See this fn's docstrings
-                },
-                "eyeMatInfo": {
-                    "matPath": eye_material_filepath,
-                    "ddsPaths": {
-                        "paletteMap":       eye_material_data["PaletteMap"]["value"] + ".dds",
-                        "paletteMaskMap":   eye_material_data["PaletteMaskMap"]["value"] + ".dds",
-                        "diffuseMap":       eye_material_data["DiffuseMap"]["value"] + ".dds",
-                        "glossMap":         eye_material_data["GlossMap"]["value"] + ".dds",
-                        "rotationMap":      eye_material_data["RotationMap1"]["value"] + ".dds",
-                    },
-                    "otherValues": {
-                        "derived": eye_material_data["Derived"],
-                        # Eyes have no FlushTone
-                        # "flush": [
-                        #     eye_material_data["FlushTone"]["value"][0],
-                        #     eye_material_data["FlushTone"]["value"][1],
-                        #     eye_material_data["FlushTone"]["value"][2],
-                        # ],
-                        # "fleshBrightness": eye_material_data["FleshBrightness"]["value"],
-                        "palette1": [
-                            eye_material_data["palette1"]["value"][0],
-                            eye_material_data["palette1"]["value"][1],
-                            eye_material_data["palette1"]["value"][2],
-                            eye_material_data["palette1"]["value"][3],
-                        ],
-                        "palette2": [
-                            eye_material_data["palette2"]["value"][0],
-                            eye_material_data["palette2"]["value"][1],
-                            eye_material_data["palette2"]["value"][2],
-                            eye_material_data["palette2"]["value"][3],
-                        ],
-                        "palette1Specular": [
-                            eye_material_data["palette1Specular"]["value"][0],
-                            eye_material_data["palette1Specular"]["value"][1],
-                            eye_material_data["palette1Specular"]["value"][2],
-                        ],
-                        "palette2Specular": [
-                            eye_material_data["palette2Specular"]["value"][0],
-                            eye_material_data["palette2Specular"]["value"][1],
-                            eye_material_data["palette2Specular"]["value"][2],
-                        ],
-                        "palette1MetallicSpecular": [
-                            eye_material_data["palette1MetallicSpecular"]["value"][0],
-                            eye_material_data["palette1MetallicSpecular"]["value"][1],
-                            eye_material_data["palette1MetallicSpecular"]["value"][2],
-                        ],
-                        "palette2MetallicSpecular": [
-                            eye_material_data["palette2MetallicSpecular"]["value"][0],
-                            eye_material_data["palette2MetallicSpecular"]["value"][1],
-                            eye_material_data["palette2MetallicSpecular"]["value"][2],
-                        ],
-                        "materialSkinIndex": eye_material_index  # See this fn's docstrings
-                    }
-                }
-            }
-        }
-    ]
-
-    # hair
-    # -------------------------------
-    if hair_models:
-        
-        if skinmaterials_data['leg']["Derived"] == "SkinB":
-            SkinB_data = {
-                    "flush": [
-                        skinmaterials_data['leg']["FlushTone"]["value"][0],
-                        skinmaterials_data['leg']["FlushTone"]["value"][1],
-                        skinmaterials_data['leg']["FlushTone"]["value"][2],
-                    ],
-                    "fleshBrightness": skinmaterials_data['leg']["FleshBrightness"]["value"],
-                }
-        else:
-            SkinB_data = {
-                "flush": ["0","0","0"],
-                "fleshBrightness": "0",
-            }
-
-        paths_data += [
-            {
-                "slotName": "hair",
-                "models": hair_models,
-                "materialInfo": {
-                    "matPath": hair_material_filepath,
-                    "ddsPaths": {
-                        "paletteMap":           hair_material_data["PaletteMap"]["value"] + ".dds",
-                        "paletteMaskMap":       hair_material_data["PaletteMaskMap"]["value"] + ".dds",
-                        "diffuseMap":           hair_material_data["DiffuseMap"]["value"] + ".dds",
-                        "glossMap":             hair_material_data["GlossMap"]["value"] + ".dds",
-                        "rotationMap":          hair_material_data["RotationMap1"]["value"] + ".dds",
-                        # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                        # WrinkleMaps have "variable" maps, but naming scheme seems 
-                        # Consistent enough for the parser to deduce them with just these:
-                        "directionMap":         hair_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
-                    },
-                    "otherValues": {
-                        "derived": hair_material_data["Derived"],
-                        "flush": SkinB_data["flush"],
-                        "fleshBrightness": SkinB_data["fleshBrightness"],                    
-                        "palette1": [
-                            hair_material_data["palette1"]["value"][0],
-                            hair_material_data["palette1"]["value"][1],
-                            hair_material_data["palette1"]["value"][2],
-                            hair_material_data["palette1"]["value"][3],
-                        ],
-                        "palette2": [
-                            hair_material_data["palette2"]["value"][0],
-                            hair_material_data["palette2"]["value"][1],
-                            hair_material_data["palette2"]["value"][2],
-                            hair_material_data["palette2"]["value"][3],
-                        ],
-                        "palette1Specular": [
-                            hair_material_data["palette1Specular"]["value"][0],
-                            hair_material_data["palette1Specular"]["value"][1],
-                            hair_material_data["palette1Specular"]["value"][2],
-                        ],
-                        "palette2Specular": [
-                            hair_material_data["palette2Specular"]["value"][0],
-                            hair_material_data["palette2Specular"]["value"][1],
-                            hair_material_data["palette2Specular"]["value"][2],
-                        ],
-                        "palette1MetallicSpecular": [
-                            hair_material_data["palette1MetallicSpecular"]["value"][0],
-                            hair_material_data["palette1MetallicSpecular"]["value"][1],
-                            hair_material_data["palette1MetallicSpecular"]["value"][2],
-                        ],
-                        "palette2MetallicSpecular": [
-                            hair_material_data["palette2MetallicSpecular"]["value"][0],
-                            hair_material_data["palette2MetallicSpecular"]["value"][1],
-                            hair_material_data["palette2MetallicSpecular"]["value"][2],
-                        ],
-                        # "materialSkinIndex": hair_material_index  # See this fn's docstrings
-                    }
-                }
-            }
-        ]
-
-    # facehair
-    # -------------------------------
-    if facehair_models:
-        
-        if skinmaterials_data['leg']["Derived"] == "SkinB":
-            SkinB_data = {
-                    "flush": [
-                        skinmaterials_data['leg']["FlushTone"]["value"][0],
-                        skinmaterials_data['leg']["FlushTone"]["value"][1],
-                        skinmaterials_data['leg']["FlushTone"]["value"][2],
-                    ],
-                    "fleshBrightness": skinmaterials_data['leg']["FleshBrightness"]["value"],
-                }
-        else:
-            SkinB_data = {
-                "flush": ["0","0","0"],
-                "fleshBrightness": "0",
-            }
-
-        paths_data += [
-            {
-                "slotName": "facehair",
-                "models": facehair_models,
-                "materialInfo": {
-                    "matPath": facehair_material_filepath,
-                    "ddsPaths": {
-                        "ddsPaths": {
-                            "paletteMap":       facehair_material_data["PaletteMap"]["value"] + ".dds",
-                            "paletteMaskMap":   facehair_material_data["PaletteMaskMap"]["value"] + ".dds",
-                            "diffuseMap":       facehair_material_data["DiffuseMap"]["value"] + ".dds",
-                            "glossMap":         facehair_material_data["GlossMap"]["value"] + ".dds",
-                            "rotationMap":      facehair_material_data["RotationMap1"]["value"] + ".dds",
-                            # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                            # WrinkleMaps have "variable" maps, but naming scheme seems 
-                            # Consistent enough for the parser to deduce them with just these:
-                            "directionMap":     facehair_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
-                        }
-                    },
-                    "otherValues": {
-                        "derived": facehair_material_data["Derived"],
-                        "flush": SkinB_data["flush"],
-                        "fleshBrightness": SkinB_data["fleshBrightness"],                    
-                        "palette1": [
-                            facehair_material_data["palette1"]["value"][0],
-                            facehair_material_data["palette1"]["value"][1],
-                            facehair_material_data["palette1"]["value"][2],
-                            facehair_material_data["palette1"]["value"][3],
-                        ],
-                        "palette2": [
-                            facehair_material_data["palette2"]["value"][0],
-                            facehair_material_data["palette2"]["value"][1],
-                            facehair_material_data["palette2"]["value"][2],
-                            facehair_material_data["palette2"]["value"][3],
-                        ],
-                        "palette1Specular": [
-                            facehair_material_data["palette1Specular"]["value"][0],
-                            facehair_material_data["palette1Specular"]["value"][1],
-                            facehair_material_data["palette1Specular"]["value"][2],
-                        ],
-                        "palette2Specular": [
-                            facehair_material_data["palette2Specular"]["value"][0],
-                            facehair_material_data["palette2Specular"]["value"][1],
-                            facehair_material_data["palette2Specular"]["value"][2],
-                        ],
-                        "palette1MetallicSpecular": [
-                            facehair_material_data["palette1MetallicSpecular"]["value"][0],
-                            facehair_material_data["palette1MetallicSpecular"]["value"][1],
-                            facehair_material_data["palette1MetallicSpecular"]["value"][2],
-                        ],
-                        "palette2MetallicSpecular": [
-                            facehair_material_data["palette2MetallicSpecular"]["value"][0],
-                            facehair_material_data["palette2MetallicSpecular"]["value"][1],
-                            facehair_material_data["palette2MetallicSpecular"]["value"][2],
-                        ],
-                        # "materialSkinIndex": facehair_material_index  # See this fn's docstrings
-                    }
-                }
-            }
-        ]
-
-    # hand
-    # -------------------------------
-    paths_data += [
-        {
-            "slotName": "hand",
-            "models": [
-                f"/art/dynamic/hand/model/hand_naked_{bodytype_code}_archetype.gr2"
-            ],
-            "materialInfo": {
-                "matPath": skinmaterials_files["hand"],
-                "ddsPaths": {
-                    "paletteMap":           skinmaterials_data['hand']["PaletteMap"]["value"] + ".dds",
-                    "paletteMaskMap":       skinmaterials_data['hand']["PaletteMaskMap"]["value"] + ".dds",
-                    "diffuseMap":           skinmaterials_data['hand']["DiffuseMap"]["value"] + ".dds",
-                    "glossMap":             skinmaterials_data['hand']["GlossMap"]["value"] + ".dds",
-                    "rotationMap":          skinmaterials_data['hand']["RotationMap1"]["value"] + ".dds",
-                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                    "directionMap":         skinmaterials_data['hand']["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
-                },
-                "otherValues": {
-                    "derived": skinmaterials_data['hand']["Derived"],
-                    "flush": [
-                        skinmaterials_data['hand']["FlushTone"]["value"][0],
-                        skinmaterials_data['hand']["FlushTone"]["value"][1],
-                        skinmaterials_data['hand']["FlushTone"]["value"][2],
-                    ],
-                    "fleshBrightness": skinmaterials_data['hand']["FleshBrightness"]["value"],
-                    "palette1": [
-                        skinmaterials_data['hand']["palette1"]["value"][0],
-                        skinmaterials_data['hand']["palette1"]["value"][1],
-                        skinmaterials_data['hand']["palette1"]["value"][2],
-                        skinmaterials_data['hand']["palette1"]["value"][3],
-                    ],
-                    "palette2": [
-                        skinmaterials_data['hand']["palette2"]["value"][0],
-                        skinmaterials_data['hand']["palette2"]["value"][1],
-                        skinmaterials_data['hand']["palette2"]["value"][2],
-                        skinmaterials_data['hand']["palette2"]["value"][3],
-                    ],
-                    "palette1Specular": [
-                        skinmaterials_data['hand']["palette1Specular"]["value"][0],
-                        skinmaterials_data['hand']["palette1Specular"]["value"][1],
-                        skinmaterials_data['hand']["palette1Specular"]["value"][2],
-                    ],
-                    "palette2Specular": [
-                        skinmaterials_data['hand']["palette2Specular"]["value"][0],
-                        skinmaterials_data['hand']["palette2Specular"]["value"][1],
-                        skinmaterials_data['hand']["palette2Specular"]["value"][2],
-                    ],
-                    "palette1MetallicSpecular": [
-                        skinmaterials_data['hand']["palette1MetallicSpecular"]["value"][0],
-                        skinmaterials_data['hand']["palette1MetallicSpecular"]["value"][1],
-                        skinmaterials_data['hand']["palette1MetallicSpecular"]["value"][2],
-                    ],
-                    "palette2MetallicSpecular": [
-                        skinmaterials_data['hand']["palette2MetallicSpecular"]["value"][0],
-                        skinmaterials_data['hand']["palette2MetallicSpecular"]["value"][1],
-                        skinmaterials_data['hand']["palette2MetallicSpecular"]["value"][2],
-                    ],
-                    "materialSkinIndex": hand_material_index  # See this fn's docstrings
-                }
-            }
-        }
-    ]
-    
-    # boot
-    paths_data += [
-        {
-            "slotName": "boot",
-            "models": [
-                f"/art/dynamic/boot/model/boot_naked_{bodytype_code}_archetype.gr2"
-            ],
-            "materialInfo": {
-                "matPath": skinmaterials_files["boot"],
-                "ddsPaths": {
-                    "paletteMap":           skinmaterials_data['boot']["PaletteMap"]["value"] + ".dds",
-                    "paletteMaskMap":       skinmaterials_data['boot']["PaletteMaskMap"]["value"] + ".dds",
-                    "diffuseMap":           skinmaterials_data['boot']["DiffuseMap"]["value"] + ".dds",
-                    "glossMap":             skinmaterials_data['boot']["GlossMap"]["value"] + ".dds",
-                    "rotationMap":          skinmaterials_data['boot']["RotationMap1"]["value"] + ".dds",
-                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                    "directionMap":         skinmaterials_data['boot']["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
-                },
-                "otherValues": {
-                    "derived": skinmaterials_data['boot']["Derived"],
-                    "flush": [
-                        skinmaterials_data['boot']["FlushTone"]["value"][0],
-                        skinmaterials_data['boot']["FlushTone"]["value"][1],
-                        skinmaterials_data['boot']["FlushTone"]["value"][2],
-                    ],
-                    "fleshBrightness": skinmaterials_data['boot']["FleshBrightness"]["value"],
-                    "palette1": [
-                        skinmaterials_data['boot']["palette1"]["value"][0],
-                        skinmaterials_data['boot']["palette1"]["value"][1],
-                        skinmaterials_data['boot']["palette1"]["value"][2],
-                        skinmaterials_data['boot']["palette1"]["value"][3],
-                    ],
-                    "palette2": [
-                        skinmaterials_data['boot']["palette2"]["value"][0],
-                        skinmaterials_data['boot']["palette2"]["value"][1],
-                        skinmaterials_data['boot']["palette2"]["value"][2],
-                        skinmaterials_data['boot']["palette2"]["value"][3],
-                    ],
-                    "palette1Specular": [
-                        skinmaterials_data['boot']["palette1Specular"]["value"][0],
-                        skinmaterials_data['boot']["palette1Specular"]["value"][1],
-                        skinmaterials_data['boot']["palette1Specular"]["value"][2],
-                    ],
-                    "palette2Specular": [
-                        skinmaterials_data['boot']["palette2Specular"]["value"][0],
-                        skinmaterials_data['boot']["palette2Specular"]["value"][1],
-                        skinmaterials_data['boot']["palette2Specular"]["value"][2],
-                    ],
-                    "palette1MetallicSpecular": [
-                        skinmaterials_data['boot']["palette1MetallicSpecular"]["value"][0],
-                        skinmaterials_data['boot']["palette1MetallicSpecular"]["value"][1],
-                        skinmaterials_data['boot']["palette1MetallicSpecular"]["value"][2],
-                    ],
-                    "palette2MetallicSpecular": [
-                        skinmaterials_data['boot']["palette2MetallicSpecular"]["value"][0],
-                        skinmaterials_data['boot']["palette2MetallicSpecular"]["value"][1],
-                        skinmaterials_data['boot']["palette2MetallicSpecular"]["value"][2],
-                    ],
-                    "materialSkinIndex": boot_material_index  # See this fn's docstrings
-                }
-            }
-        }
-    ]
-
-    # leg
-    # -------------------------------
-    # (in males and females it is the character's underwear)
-    
-    if skinmaterials_data['leg']["Derived"] == "SkinB":
-        SkinB_data = {
-                "flush": [
-                    skinmaterials_data['leg']["FlushTone"]["value"][0],
-                    skinmaterials_data['leg']["FlushTone"]["value"][1],
-                    skinmaterials_data['leg']["FlushTone"]["value"][2],
-                ],
-                "fleshBrightness": skinmaterials_data['leg']["FleshBrightness"]["value"],
-            }
-    else:
-        SkinB_data = {
-            "flush": ["0","0","0"],
-            "fleshBrightness": "0",
-        }
-
-    paths_data += [
-        {
-            "slotName": "leg",  # This material is for the underwear. not for the skin. Check the material's "index"
-            "models": leg_models,
-            "materialInfo": {
-                "matPath": f"/art/shaders/materials/leg_pantskin_non_non_a01underwear02_{gender_code}_v01.mat",
-                "ddsPaths": {
-                    "paletteMap":       leg_material_data["PaletteMap"]["value"] + ".dds",
-                    "paletteMaskMap":   leg_material_data["PaletteMaskMap"]["value"] + ".dds",
-                    "diffuseMap":       leg_material_data["DiffuseMap"]["value"] + ".dds",
-                    "glossMap":         leg_material_data["GlossMap"]["value"] + ".dds",
-                    "rotationMap":      leg_material_data["RotationMap1"]["value"] + ".dds",
-                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                    "directionMap":     leg_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
-                },
-                "otherValues": {
-                    "derived": leg_material_data["Derived"],
-                    "flush": SkinB_data["flush"],
-                    "fleshBrightness": SkinB_data["fleshBrightness"],                    
-                    "palette1": [
-                        leg_material_data["palette1"]["value"][0],
-                        leg_material_data["palette1"]["value"][1],
-                        leg_material_data["palette1"]["value"][2],
-                        leg_material_data["palette1"]["value"][3],
-                    ],
-                    "palette2": [
-                        leg_material_data["palette2"]["value"][0],
-                        leg_material_data["palette2"]["value"][1],
-                        leg_material_data["palette2"]["value"][2],
-                        leg_material_data["palette2"]["value"][3],
-                    ],
-                    "palette1Specular": [
-                        leg_material_data["palette1Specular"]["value"][0],
-                        leg_material_data["palette1Specular"]["value"][1],
-                        leg_material_data["palette1Specular"]["value"][2],
-                    ],
-                    "palette2Specular": [
-                        leg_material_data["palette2Specular"]["value"][0],
-                        leg_material_data["palette2Specular"]["value"][1],
-                        leg_material_data["palette2Specular"]["value"][2],
-                    ],
-                    "palette1MetallicSpecular": [
-                        leg_material_data["palette1MetallicSpecular"]["value"][0],
-                        leg_material_data["palette1MetallicSpecular"]["value"][1],
-                        leg_material_data["palette1MetallicSpecular"]["value"][2],
-                    ],
-                    "palette2MetallicSpecular": [
-                        leg_material_data["palette2MetallicSpecular"]["value"][0],
-                        leg_material_data["palette2MetallicSpecular"]["value"][1],
-                        leg_material_data["palette2MetallicSpecular"]["value"][2],
-                    ],
-                    "materialSkinIndex": leg_material_index  # See this fn's docstrings
-                }
-            }
-        }
-    ]
-
-    # chest
-    # -------------------------------
-    # (in females it is the character's underwear.
-    # In males the material should be the skinmat. This requires
-    # handling FlushTone and FleshBrightness)
-    
-    if chest_material_data["Derived"] == "SkinB":
-        SkinB_data = {
-            "flush": [
-                chest_material_data["FlushTone"]["value"][0],
-                chest_material_data["FlushTone"]["value"][1],
-                chest_material_data["FlushTone"]["value"][2],
-            ],
-            "fleshBrightness": chest_material_data["FleshBrightness"]["value"],
-        }
-    else:
-        SkinB_data = {
-            "flush": ["0","0","0"],
-            "fleshBrightness": "0",
-        }
-
-    paths_data += [
-        {
-            "slotName": "chest",
-            "models": chest_models,
-            "materialInfo": {
-                "matPath": chest_material_filepath,
-                "ddsPaths": {
-                    "paletteMap":       chest_material_data["PaletteMap"]["value"] + ".dds",
-                    "paletteMaskMap":   chest_material_data["PaletteMaskMap"]["value"] + ".dds",
-                    "diffuseMap":       chest_material_data["DiffuseMap"]["value"] + ".dds",
-                    "glossMap":         chest_material_data["GlossMap"]["value"] + ".dds",
-                    "rotationMap":      chest_material_data["RotationMap1"]["value"] + ".dds",
-                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
-                    "directionMap":     chest_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
-                },
-                "otherValues": {
-                    "derived": chest_material_data["Derived"],
-                    "flush": SkinB_data["flush"],
-                    "fleshBrightness": SkinB_data["fleshBrightness"],                    
-                    "palette1": [
-                        chest_material_data["palette1"]["value"][0],
-                        chest_material_data["palette1"]["value"][1],
-                        chest_material_data["palette1"]["value"][2],
-                        chest_material_data["palette1"]["value"][3],
-                    ],
-                    "palette2": [
-                        chest_material_data["palette2"]["value"][0],
-                        chest_material_data["palette2"]["value"][1],
-                        chest_material_data["palette2"]["value"][2],
-                        chest_material_data["palette2"]["value"][3],
-                    ],
-                    "palette1Specular": [
-                        chest_material_data["palette1Specular"]["value"][0],
-                        chest_material_data["palette1Specular"]["value"][1],
-                        chest_material_data["palette1Specular"]["value"][2],
-                    ],
-                    "palette2Specular": [
-                        chest_material_data["palette2Specular"]["value"][0],
-                        chest_material_data["palette2Specular"]["value"][1],
-                        chest_material_data["palette2Specular"]["value"][2],
-                    ],
-                    "palette1MetallicSpecular": [
-                        chest_material_data["palette1MetallicSpecular"]["value"][0],
-                        chest_material_data["palette1MetallicSpecular"]["value"][1],
-                        chest_material_data["palette1MetallicSpecular"]["value"][2],
-                    ],
-                    "palette2MetallicSpecular": [
-                        chest_material_data["palette2MetallicSpecular"]["value"][0],
-                        chest_material_data["palette2MetallicSpecular"]["value"][1],
-                        chest_material_data["palette2MetallicSpecular"]["value"][2],
-                    ],
-                        "materialSkinIndex": chest_material_index  # See this fn's docstrings
-                }
-            }
-        }
-    ]
-    # endregion
-    
-    
-    
     # skinMats
     # --------------------------------------------------------------
     # As the skinMats list's hair element's presence depends on the species,
-    # we have to pre-compose the materials list before adding it to paths_data.
+    # we have to pre-compose this list before adding it to paths_data.
     # region skin materials
     skinMats_list = [
         # boot
@@ -2295,11 +1836,583 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
     
     # endregion
 
+
+    # Rest of Objects and their Materials
+    # --------------------------------------------------------------
+    # region rest of JSON elements
+    
+    # head + eye
+    # -------------------------------
+    paths_data += [
+        {
+            "slotName": "head",
+            "models": head_models,
+            "materialInfo": {
+                "matPath": head_material_filepath,
+                "ddsPaths": {
+                    "paletteMap":           head_material_data["PaletteMap"]["value"] + ".dds",
+                    "paletteMaskMap":       head_material_data["PaletteMaskMap"]["value"] + ".dds",
+                    "diffuseMap":           head_material_data["DiffuseMap"]["value"] + ".dds",
+                    "glossMap":             head_material_data["GlossMap"]["value"] + ".dds",
+                    "rotationMap":          head_material_data["RotationMap1"]["value"] + ".dds",
+                    "ageMap":               age_basefile,
+                    "complexionMap":        complexion_basefile,
+                    "facepaintMap":         facepaint_basefile,
+                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
+                    # WrinkleMaps have "variable" maps, but naming scheme seems 
+                    # Consistent enough for the parser to deduce them with just these:
+                    "directionMap":         head_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                    "animatedWrinkleMap":   head_material_data["animatedWrinkleMap"]["value"] + ".dds",
+                    "animatedWrinkleMask":  head_material_data["animatedWrinkleMask"]["value"] + ".dds",
+                },
+                "otherValues": {
+                    "derived": head_material_data["Derived"],
+                    "flush": [
+                        head_material_data["FlushTone"]["value"][0],
+                        head_material_data["FlushTone"]["value"][1],
+                        head_material_data["FlushTone"]["value"][2],
+                    ],
+                    "fleshBrightness": head_material_data["FleshBrightness"]["value"],
+                    "palette1": [
+                        head_material_data["palette1"]["value"][0],
+                        head_material_data["palette1"]["value"][1],
+                        head_material_data["palette1"]["value"][2],
+                        head_material_data["palette1"]["value"][3],
+                    ],
+                    "palette2": [
+                        head_material_data["palette2"]["value"][0],
+                        head_material_data["palette2"]["value"][1],
+                        head_material_data["palette2"]["value"][2],
+                        head_material_data["palette2"]["value"][3],
+                    ],
+                    "palette1Specular": [
+                        head_material_data["palette1Specular"]["value"][0],
+                        head_material_data["palette1Specular"]["value"][1],
+                        head_material_data["palette1Specular"]["value"][2],
+                    ],
+                    "palette2Specular": [
+                        head_material_data["palette2Specular"]["value"][0],
+                        head_material_data["palette2Specular"]["value"][1],
+                        head_material_data["palette2Specular"]["value"][2],
+                    ],
+                    "palette1MetallicSpecular": [
+                        head_material_data["palette1MetallicSpecular"]["value"][0],
+                        head_material_data["palette1MetallicSpecular"]["value"][1],
+                        head_material_data["palette1MetallicSpecular"]["value"][2],
+                    ],
+                    "palette2MetallicSpecular": [
+                        head_material_data["palette2MetallicSpecular"]["value"][0],
+                        head_material_data["palette2MetallicSpecular"]["value"][1],
+                        head_material_data["palette2MetallicSpecular"]["value"][2],
+                    ],
+                    "materialSkinIndex": head_material_index  # See this fn's docstrings
+                },
+                "eyeMatInfo": {
+                    "matPath": eye_material_filepath,
+                    "ddsPaths": {
+                        "paletteMap":       eye_material_data["PaletteMap"]["value"] + ".dds",
+                        "paletteMaskMap":   eye_material_data["PaletteMaskMap"]["value"] + ".dds",
+                        "diffuseMap":       eye_material_data["DiffuseMap"]["value"] + ".dds",
+                        "glossMap":         eye_material_data["GlossMap"]["value"] + ".dds",
+                        "rotationMap":      eye_material_data["RotationMap1"]["value"] + ".dds",
+                    },
+                    "otherValues": {
+                        "derived": eye_material_data["Derived"],
+                        # Eyes have no FlushTone
+                        # "flush": [
+                        #     eye_material_data["FlushTone"]["value"][0],
+                        #     eye_material_data["FlushTone"]["value"][1],
+                        #     eye_material_data["FlushTone"]["value"][2],
+                        # ],
+                        # "fleshBrightness": eye_material_data["FleshBrightness"]["value"],
+                        "palette1": [
+                            eye_material_data["palette1"]["value"][0],
+                            eye_material_data["palette1"]["value"][1],
+                            eye_material_data["palette1"]["value"][2],
+                            eye_material_data["palette1"]["value"][3],
+                        ],
+                        "palette2": [
+                            eye_material_data["palette2"]["value"][0],
+                            eye_material_data["palette2"]["value"][1],
+                            eye_material_data["palette2"]["value"][2],
+                            eye_material_data["palette2"]["value"][3],
+                        ],
+                        "palette1Specular": [
+                            eye_material_data["palette1Specular"]["value"][0],
+                            eye_material_data["palette1Specular"]["value"][1],
+                            eye_material_data["palette1Specular"]["value"][2],
+                        ],
+                        "palette2Specular": [
+                            eye_material_data["palette2Specular"]["value"][0],
+                            eye_material_data["palette2Specular"]["value"][1],
+                            eye_material_data["palette2Specular"]["value"][2],
+                        ],
+                        "palette1MetallicSpecular": [
+                            eye_material_data["palette1MetallicSpecular"]["value"][0],
+                            eye_material_data["palette1MetallicSpecular"]["value"][1],
+                            eye_material_data["palette1MetallicSpecular"]["value"][2],
+                        ],
+                        "palette2MetallicSpecular": [
+                            eye_material_data["palette2MetallicSpecular"]["value"][0],
+                            eye_material_data["palette2MetallicSpecular"]["value"][1],
+                            eye_material_data["palette2MetallicSpecular"]["value"][2],
+                        ],
+                        "materialSkinIndex": eye_material_index  # See this fn's docstrings
+                    }
+                }
+            }
+        }
+    ]
+
+    # hair
+    # -------------------------------
+    if hair_models:
+        
+        if skinmaterials_data['leg']["Derived"] == "SkinB":
+            SkinB_data = {
+                    "flush": [
+                        skinmaterials_data['leg']["FlushTone"]["value"][0],
+                        skinmaterials_data['leg']["FlushTone"]["value"][1],
+                        skinmaterials_data['leg']["FlushTone"]["value"][2],
+                    ],
+                    "fleshBrightness": skinmaterials_data['leg']["FleshBrightness"]["value"],
+                }
+        else:
+            SkinB_data = {
+                "flush": ["0","0","0"],
+                "fleshBrightness": "0",
+            }
+
+        paths_data += [
+            {
+                "slotName": "hair",
+                "models": hair_models,
+                "materialInfo": {
+                    "matPath": hair_material_filepath,
+                    "ddsPaths": {
+                        "paletteMap":           hair_material_data["PaletteMap"]["value"] + ".dds",
+                        "paletteMaskMap":       hair_material_data["PaletteMaskMap"]["value"] + ".dds",
+                        "diffuseMap":           hair_material_data["DiffuseMap"]["value"] + ".dds",
+                        "glossMap":             hair_material_data["GlossMap"]["value"] + ".dds",
+                        "rotationMap":          hair_material_data["RotationMap1"]["value"] + ".dds",
+                        # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
+                        # WrinkleMaps have "variable" maps, but naming scheme seems 
+                        # Consistent enough for the parser to deduce them with just these:
+                        "directionMap":         hair_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                    },
+                    "otherValues": {
+                        "derived": hair_material_data["Derived"],
+                        "flush": SkinB_data["flush"],
+                        "fleshBrightness": SkinB_data["fleshBrightness"],                    
+                        "palette1": [
+                            hair_material_data["palette1"]["value"][0],
+                            hair_material_data["palette1"]["value"][1],
+                            hair_material_data["palette1"]["value"][2],
+                            hair_material_data["palette1"]["value"][3],
+                        ],
+                        "palette2": [
+                            hair_material_data["palette2"]["value"][0],
+                            hair_material_data["palette2"]["value"][1],
+                            hair_material_data["palette2"]["value"][2],
+                            hair_material_data["palette2"]["value"][3],
+                        ],
+                        "palette1Specular": [
+                            hair_material_data["palette1Specular"]["value"][0],
+                            hair_material_data["palette1Specular"]["value"][1],
+                            hair_material_data["palette1Specular"]["value"][2],
+                        ],
+                        "palette2Specular": [
+                            hair_material_data["palette2Specular"]["value"][0],
+                            hair_material_data["palette2Specular"]["value"][1],
+                            hair_material_data["palette2Specular"]["value"][2],
+                        ],
+                        "palette1MetallicSpecular": [
+                            hair_material_data["palette1MetallicSpecular"]["value"][0],
+                            hair_material_data["palette1MetallicSpecular"]["value"][1],
+                            hair_material_data["palette1MetallicSpecular"]["value"][2],
+                        ],
+                        "palette2MetallicSpecular": [
+                            hair_material_data["palette2MetallicSpecular"]["value"][0],
+                            hair_material_data["palette2MetallicSpecular"]["value"][1],
+                            hair_material_data["palette2MetallicSpecular"]["value"][2],
+                        ],
+                        # "materialSkinIndex": hair_material_index  # See this fn's docstrings
+                    }
+                }
+            }
+        ]
+
+    # facehair
+    # -------------------------------
+    if facehair_models:
+        
+        if skinmaterials_data['leg']["Derived"] == "SkinB":
+            SkinB_data = {
+                    "flush": [
+                        skinmaterials_data['leg']["FlushTone"]["value"][0],
+                        skinmaterials_data['leg']["FlushTone"]["value"][1],
+                        skinmaterials_data['leg']["FlushTone"]["value"][2],
+                    ],
+                    "fleshBrightness": skinmaterials_data['leg']["FleshBrightness"]["value"],
+                }
+        else:
+            SkinB_data = {
+                "flush": ["0","0","0"],
+                "fleshBrightness": "0",
+            }
+
+        paths_data += [
+            {
+                "slotName": "facehair",
+                "models": facehair_models,
+                "materialInfo": {
+                    "matPath": facehair_material_filepath,
+                    "ddsPaths": {
+                        "paletteMap":       facehair_material_data["PaletteMap"]["value"] + ".dds",
+                        "paletteMaskMap":   facehair_material_data["PaletteMaskMap"]["value"] + ".dds",
+                        "diffuseMap":       facehair_material_data["DiffuseMap"]["value"] + ".dds",
+                        "glossMap":         facehair_material_data["GlossMap"]["value"] + ".dds",
+                        "rotationMap":      facehair_material_data["RotationMap1"]["value"] + ".dds",
+                        # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
+                        # WrinkleMaps have "variable" maps, but naming scheme seems 
+                        # Consistent enough for the parser to deduce them with just these:
+                        "directionMap":     facehair_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                    },
+                    "otherValues": {
+                        "derived": facehair_material_data["Derived"],
+                        "flush": SkinB_data["flush"],
+                        "fleshBrightness": SkinB_data["fleshBrightness"],                    
+                        "palette1": [
+                            facehair_material_data["palette1"]["value"][0],
+                            facehair_material_data["palette1"]["value"][1],
+                            facehair_material_data["palette1"]["value"][2],
+                            facehair_material_data["palette1"]["value"][3],
+                        ],
+                        "palette2": [
+                            facehair_material_data["palette2"]["value"][0],
+                            facehair_material_data["palette2"]["value"][1],
+                            facehair_material_data["palette2"]["value"][2],
+                            facehair_material_data["palette2"]["value"][3],
+                        ],
+                        "palette1Specular": [
+                            facehair_material_data["palette1Specular"]["value"][0],
+                            facehair_material_data["palette1Specular"]["value"][1],
+                            facehair_material_data["palette1Specular"]["value"][2],
+                        ],
+                        "palette2Specular": [
+                            facehair_material_data["palette2Specular"]["value"][0],
+                            facehair_material_data["palette2Specular"]["value"][1],
+                            facehair_material_data["palette2Specular"]["value"][2],
+                        ],
+                        "palette1MetallicSpecular": [
+                            facehair_material_data["palette1MetallicSpecular"]["value"][0],
+                            facehair_material_data["palette1MetallicSpecular"]["value"][1],
+                            facehair_material_data["palette1MetallicSpecular"]["value"][2],
+                        ],
+                        "palette2MetallicSpecular": [
+                            facehair_material_data["palette2MetallicSpecular"]["value"][0],
+                            facehair_material_data["palette2MetallicSpecular"]["value"][1],
+                            facehair_material_data["palette2MetallicSpecular"]["value"][2],
+                        ],
+                        # "materialSkinIndex": facehair_material_index  # See this fn's docstrings
+                    }
+                }
+            }
+        ]
+
+    # hand
+    # -------------------------------
+    paths_data += [
+        {
+            "slotName": "hand",
+            "models": [
+                f"/art/dynamic/hand/model/hand_naked_{bodytype_code}_archetype.gr2"
+            ],
+            "materialInfo": {
+                "matPath": skinmaterials_files["hand"],
+                "ddsPaths": {
+                    "paletteMap":           skinmaterials_data['hand']["PaletteMap"]["value"] + ".dds",
+                    "paletteMaskMap":       skinmaterials_data['hand']["PaletteMaskMap"]["value"] + ".dds",
+                    "diffuseMap":           skinmaterials_data['hand']["DiffuseMap"]["value"] + ".dds",
+                    "glossMap":             skinmaterials_data['hand']["GlossMap"]["value"] + ".dds",
+                    "rotationMap":          skinmaterials_data['hand']["RotationMap1"]["value"] + ".dds",
+                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
+                    "directionMap":         skinmaterials_data['hand']["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                },
+                "otherValues": {
+                    "derived": skinmaterials_data['hand']["Derived"],
+                    "flush": [
+                        skinmaterials_data['hand']["FlushTone"]["value"][0],
+                        skinmaterials_data['hand']["FlushTone"]["value"][1],
+                        skinmaterials_data['hand']["FlushTone"]["value"][2],
+                    ],
+                    "fleshBrightness": skinmaterials_data['hand']["FleshBrightness"]["value"],
+                    "palette1": [
+                        skinmaterials_data['hand']["palette1"]["value"][0],
+                        skinmaterials_data['hand']["palette1"]["value"][1],
+                        skinmaterials_data['hand']["palette1"]["value"][2],
+                        skinmaterials_data['hand']["palette1"]["value"][3],
+                    ],
+                    "palette2": [
+                        skinmaterials_data['hand']["palette2"]["value"][0],
+                        skinmaterials_data['hand']["palette2"]["value"][1],
+                        skinmaterials_data['hand']["palette2"]["value"][2],
+                        skinmaterials_data['hand']["palette2"]["value"][3],
+                    ],
+                    "palette1Specular": [
+                        skinmaterials_data['hand']["palette1Specular"]["value"][0],
+                        skinmaterials_data['hand']["palette1Specular"]["value"][1],
+                        skinmaterials_data['hand']["palette1Specular"]["value"][2],
+                    ],
+                    "palette2Specular": [
+                        skinmaterials_data['hand']["palette2Specular"]["value"][0],
+                        skinmaterials_data['hand']["palette2Specular"]["value"][1],
+                        skinmaterials_data['hand']["palette2Specular"]["value"][2],
+                    ],
+                    "palette1MetallicSpecular": [
+                        skinmaterials_data['hand']["palette1MetallicSpecular"]["value"][0],
+                        skinmaterials_data['hand']["palette1MetallicSpecular"]["value"][1],
+                        skinmaterials_data['hand']["palette1MetallicSpecular"]["value"][2],
+                    ],
+                    "palette2MetallicSpecular": [
+                        skinmaterials_data['hand']["palette2MetallicSpecular"]["value"][0],
+                        skinmaterials_data['hand']["palette2MetallicSpecular"]["value"][1],
+                        skinmaterials_data['hand']["palette2MetallicSpecular"]["value"][2],
+                    ],
+                    "materialSkinIndex": hand_material_index  # See this fn's docstrings
+                }
+            }
+        }
+    ]
+    
+    # boot
+    paths_data += [
+        {
+            "slotName": "boot",
+            "models": [
+                f"/art/dynamic/boot/model/boot_naked_{bodytype_code}_archetype.gr2"
+            ],
+            "materialInfo": {
+                "matPath": skinmaterials_files["boot"],
+                "ddsPaths": {
+                    "paletteMap":           skinmaterials_data['boot']["PaletteMap"]["value"] + ".dds",
+                    "paletteMaskMap":       skinmaterials_data['boot']["PaletteMaskMap"]["value"] + ".dds",
+                    "diffuseMap":           skinmaterials_data['boot']["DiffuseMap"]["value"] + ".dds",
+                    "glossMap":             skinmaterials_data['boot']["GlossMap"]["value"] + ".dds",
+                    "rotationMap":          skinmaterials_data['boot']["RotationMap1"]["value"] + ".dds",
+                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
+                    "directionMap":         skinmaterials_data['boot']["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                },
+                "otherValues": {
+                    "derived": skinmaterials_data['boot']["Derived"],
+                    "flush": [
+                        skinmaterials_data['boot']["FlushTone"]["value"][0],
+                        skinmaterials_data['boot']["FlushTone"]["value"][1],
+                        skinmaterials_data['boot']["FlushTone"]["value"][2],
+                    ],
+                    "fleshBrightness": skinmaterials_data['boot']["FleshBrightness"]["value"],
+                    "palette1": [
+                        skinmaterials_data['boot']["palette1"]["value"][0],
+                        skinmaterials_data['boot']["palette1"]["value"][1],
+                        skinmaterials_data['boot']["palette1"]["value"][2],
+                        skinmaterials_data['boot']["palette1"]["value"][3],
+                    ],
+                    "palette2": [
+                        skinmaterials_data['boot']["palette2"]["value"][0],
+                        skinmaterials_data['boot']["palette2"]["value"][1],
+                        skinmaterials_data['boot']["palette2"]["value"][2],
+                        skinmaterials_data['boot']["palette2"]["value"][3],
+                    ],
+                    "palette1Specular": [
+                        skinmaterials_data['boot']["palette1Specular"]["value"][0],
+                        skinmaterials_data['boot']["palette1Specular"]["value"][1],
+                        skinmaterials_data['boot']["palette1Specular"]["value"][2],
+                    ],
+                    "palette2Specular": [
+                        skinmaterials_data['boot']["palette2Specular"]["value"][0],
+                        skinmaterials_data['boot']["palette2Specular"]["value"][1],
+                        skinmaterials_data['boot']["palette2Specular"]["value"][2],
+                    ],
+                    "palette1MetallicSpecular": [
+                        skinmaterials_data['boot']["palette1MetallicSpecular"]["value"][0],
+                        skinmaterials_data['boot']["palette1MetallicSpecular"]["value"][1],
+                        skinmaterials_data['boot']["palette1MetallicSpecular"]["value"][2],
+                    ],
+                    "palette2MetallicSpecular": [
+                        skinmaterials_data['boot']["palette2MetallicSpecular"]["value"][0],
+                        skinmaterials_data['boot']["palette2MetallicSpecular"]["value"][1],
+                        skinmaterials_data['boot']["palette2MetallicSpecular"]["value"][2],
+                    ],
+                    "materialSkinIndex": boot_material_index  # See this fn's docstrings
+                }
+            }
+        }
+    ]
+
+    # leg
+    # -------------------------------
+    # (in males and females it is the character's underwear)
+    
+    if skinmaterials_data['leg']["Derived"] == "SkinB":
+        SkinB_data = {
+                "flush": [
+                    skinmaterials_data['leg']["FlushTone"]["value"][0],
+                    skinmaterials_data['leg']["FlushTone"]["value"][1],
+                    skinmaterials_data['leg']["FlushTone"]["value"][2],
+                ],
+                "fleshBrightness": skinmaterials_data['leg']["FleshBrightness"]["value"],
+            }
+    else:
+        SkinB_data = {
+            "flush": ["0","0","0"],
+            "fleshBrightness": "0",
+        }
+
+    paths_data += [
+        {
+            "slotName": "leg",  # This material is for the underwear. not for the skin. Check the material's "index"
+            "models": leg_models,
+            "materialInfo": {
+                "matPath": f"/art/shaders/materials/leg_pantskin_non_non_a01underwear02_{gender_code}_v01.mat",
+                "ddsPaths": {
+                    "paletteMap":       leg_material_data["PaletteMap"]["value"] + ".dds",
+                    "paletteMaskMap":   leg_material_data["PaletteMaskMap"]["value"] + ".dds",
+                    "diffuseMap":       leg_material_data["DiffuseMap"]["value"] + ".dds",
+                    "glossMap":         leg_material_data["GlossMap"]["value"] + ".dds",
+                    "rotationMap":      leg_material_data["RotationMap1"]["value"] + ".dds",
+                    # directionMap not upported right now in Atroxa's add-on, but maybe in Crunch's.
+                    "directionMap":     leg_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                },
+                "otherValues": {
+                    "derived": leg_material_data["Derived"],
+                    "flush": SkinB_data["flush"],
+                    "fleshBrightness": SkinB_data["fleshBrightness"],                    
+                    "palette1": [
+                        leg_material_data["palette1"]["value"][0],
+                        leg_material_data["palette1"]["value"][1],
+                        leg_material_data["palette1"]["value"][2],
+                        leg_material_data["palette1"]["value"][3],
+                    ],
+                    "palette2": [
+                        leg_material_data["palette2"]["value"][0],
+                        leg_material_data["palette2"]["value"][1],
+                        leg_material_data["palette2"]["value"][2],
+                        leg_material_data["palette2"]["value"][3],
+                    ],
+                    "palette1Specular": [
+                        leg_material_data["palette1Specular"]["value"][0],
+                        leg_material_data["palette1Specular"]["value"][1],
+                        leg_material_data["palette1Specular"]["value"][2],
+                    ],
+                    "palette2Specular": [
+                        leg_material_data["palette2Specular"]["value"][0],
+                        leg_material_data["palette2Specular"]["value"][1],
+                        leg_material_data["palette2Specular"]["value"][2],
+                    ],
+                    "palette1MetallicSpecular": [
+                        leg_material_data["palette1MetallicSpecular"]["value"][0],
+                        leg_material_data["palette1MetallicSpecular"]["value"][1],
+                        leg_material_data["palette1MetallicSpecular"]["value"][2],
+                    ],
+                    "palette2MetallicSpecular": [
+                        leg_material_data["palette2MetallicSpecular"]["value"][0],
+                        leg_material_data["palette2MetallicSpecular"]["value"][1],
+                        leg_material_data["palette2MetallicSpecular"]["value"][2],
+                    ],
+                    "materialSkinIndex": leg_material_index  # See this fn's docstrings
+                }
+            }
+        }
+    ]
+
+    # chest
+    # -------------------------------
+    # (in females it is the character's underwear.
+    # In males the material should be the skinmat. This requires
+    # handling FlushTone and FleshBrightness)
+    
+    if chest_material_data["Derived"] == "SkinB":
+        SkinB_data = {
+            "flush": [
+                chest_material_data["FlushTone"]["value"][0],
+                chest_material_data["FlushTone"]["value"][1],
+                chest_material_data["FlushTone"]["value"][2],
+            ],
+            "fleshBrightness": chest_material_data["FleshBrightness"]["value"],
+        }
+    else:
+        SkinB_data = {
+            "flush": ["0","0","0"],
+            "fleshBrightness": "0",
+        }
+
+    paths_data += [
+        {
+            "slotName": "chest",
+            "models": chest_models,
+            "materialInfo": {
+                "matPath": chest_material_filepath,
+                "ddsPaths": {
+                    "paletteMap":       chest_material_data["PaletteMap"]["value"] + ".dds",
+                    "paletteMaskMap":   chest_material_data["PaletteMaskMap"]["value"] + ".dds",
+                    "diffuseMap":       chest_material_data["DiffuseMap"]["value"] + ".dds",
+                    "glossMap":         chest_material_data["GlossMap"]["value"] + ".dds",
+                    "rotationMap":      chest_material_data["RotationMap1"]["value"] + ".dds",
+                    # directionMap not supported right now in Atroxa's add-on, but maybe in Crunch's.
+                    "directionMap":     chest_material_data["DirectionMap"]["value"] + ".dds",  # Filled with a default black if none
+                },
+                "otherValues": {
+                    "derived": chest_material_data["Derived"],
+                    "flush": SkinB_data["flush"],
+                    "fleshBrightness": SkinB_data["fleshBrightness"],                    
+                    "palette1": [
+                        chest_material_data["palette1"]["value"][0],
+                        chest_material_data["palette1"]["value"][1],
+                        chest_material_data["palette1"]["value"][2],
+                        chest_material_data["palette1"]["value"][3],
+                    ],
+                    "palette2": [
+                        chest_material_data["palette2"]["value"][0],
+                        chest_material_data["palette2"]["value"][1],
+                        chest_material_data["palette2"]["value"][2],
+                        chest_material_data["palette2"]["value"][3],
+                    ],
+                    "palette1Specular": [
+                        chest_material_data["palette1Specular"]["value"][0],
+                        chest_material_data["palette1Specular"]["value"][1],
+                        chest_material_data["palette1Specular"]["value"][2],
+                    ],
+                    "palette2Specular": [
+                        chest_material_data["palette2Specular"]["value"][0],
+                        chest_material_data["palette2Specular"]["value"][1],
+                        chest_material_data["palette2Specular"]["value"][2],
+                    ],
+                    "palette1MetallicSpecular": [
+                        chest_material_data["palette1MetallicSpecular"]["value"][0],
+                        chest_material_data["palette1MetallicSpecular"]["value"][1],
+                        chest_material_data["palette1MetallicSpecular"]["value"][2],
+                    ],
+                    "palette2MetallicSpecular": [
+                        chest_material_data["palette2MetallicSpecular"]["value"][0],
+                        chest_material_data["palette2MetallicSpecular"]["value"][1],
+                        chest_material_data["palette2MetallicSpecular"]["value"][2],
+                    ],
+                        "materialSkinIndex": chest_material_index  # See this fn's docstrings
+                }
+            }
+        }
+    ]
+    # endregion
+    
+    
+    
+
     # UPDATE JSON DATA FILE
     with open( os.path.normpath(f"{ADDON_TEMP_FILES}/My Player Character.json"), "w" ) as f:
         f.write( json.dumps(paths_data, indent=4) )
         print("paths.json file saved")
 
+# endregion
 
 # -----------------------------------------------------------------------------
 # Scene updater (clear previous character and call SWTOR IO Tools)
@@ -2445,8 +2558,11 @@ def add_clo_bones(self, context):
 # that produce a partial radio button behavior.
 def mixed_legacy_checkbox_updater(self, context):
     if context.scene.zgswtor_pcs_mixed_legacy_mode:
-        context.scene.zgswtor_pcs_full_legacy_mode = False
-    node_data_and_sliders_labels_updater(self, context)
+        node_data_and_sliders_labels_updater(self, context)
+        # context.scene.zgswtor_pcs_full_legacy_mode = False
+    else:
+        if not context.scene.zgswtor_pcs_full_legacy_mode:
+            node_data_and_sliders_labels_updater(self, context)
 
 def full_legacy_checkbox_updater(self, context):
     if context.scene.zgswtor_pcs_full_legacy_mode:
@@ -2467,9 +2583,9 @@ def sliders_values_limiter(self, context):
     # Only affects the sliders whose limits vary between pcs.
     sliders = context.scene.zgswtor_pcs_sliders
     sliders_limits = context.scene.zgswtor_pcs_sliders_limits
-    for slider_name in _SLIDERS_NAMES:
-        if slider_name in sliders and getattr(sliders, slider_name) > sliders_limits[slider_name]:
-            setattr(sliders, slider_name, sliders_limits[slider_name])
+    for slider_slot in _SLIDERS_SLOTS:
+        if slider_slot in sliders and getattr(sliders, slider_slot) > sliders_limits[slider_slot]:
+            setattr(sliders, slider_slot, sliders_limits[slider_slot])
 
     if context.scene.zgswtor_pcs_interactive_mode:
         generate_character(self, context)
@@ -2573,13 +2689,13 @@ class ZGSWTOR_PCS_Sliders(PropertyGroup):
         
 # PROGRAMMATIC ADDER OF PROPERTIES BY PROPERTY NAME.
 # ADDS PROPERTIES NAMED AFTER THE SLIDERS' INTERNAL NAMES
-# LISTED IN _SLIDERS_NAMES TO THE PROPERTY GROUP ZGSWTOR_PCS_Sliders.
+# LISTED IN _SLIDERS_SLOTS TO THE PROPERTY GROUP ZGSWTOR_PCS_Sliders.
 #
 # The "appSlot…" props, that are a chore to write one by one,
 # are defined proceduraly via annotations here, after the class
 # has been defined (watch the indentation: it happens OUTSIDE
 # the block defining the PropertyGroup).
-for property_name in _SLIDERS_NAMES:
+for property_name in _SLIDERS_SLOTS:
     ZGSWTOR_PCS_Sliders.__annotations__[property_name] = bpy.props.IntProperty(
         name=property_name,
         default=1,
@@ -2623,12 +2739,12 @@ class ZGSWTOR_PCS_Sliders_Limits(PropertyGroup):
 
 # PROGRAMMATIC ADDER OF PROPERTIES BY PROPERTY NAME.
 # ADDS PROPERTIES NAMED AFTER THE SLIDERS' INTERNAL NAMES
-# LISTED IN _SLIDERS_NAMES TO THE PROPERTY GROUP ZGSWTOR_PCS_Sliders_Labels.
+# LISTED IN _SLIDERS_SLOTS TO THE PROPERTY GROUP ZGSWTOR_PCS_Sliders_Labels.
 #
 # Props are defined proceduraly via annotations here, after the class
 # has been defined (watch the indentation: it happens OUTSIDE
 # the block defining the PropertyGroup).
-for property_name in _SLIDERS_NAMES:
+for property_name in _SLIDERS_SLOTS:
     ZGSWTOR_PCS_Sliders_Limits.__annotations__[property_name] = bpy.props.IntProperty(
         name=property_name,
         default=1,
@@ -2650,7 +2766,7 @@ class ZGSWTOR_PCS_Garment_Slots(PropertyGroup):
 
 # PROGRAMMATIC ADDER OF PROPERTIES BY PROPERTY NAME.
 # ADDS PROPERTIES NAMED AFTER THE SLIDERS' INTERNAL NAMES
-# LISTED IN _SLIDERS_NAMES TO THE PROPERTY GROUP ZGSWTOR_PCS_Sliders.
+# LISTED IN _SLIDERS_SLOTS TO THE PROPERTY GROUP ZGSWTOR_PCS_Sliders.
 #
 # The "appSlot…" props, that are a chore to write one by one,
 # are defined proceduraly via annotations here, after the class
@@ -2677,7 +2793,7 @@ for property_name in _GARMENT_SLOTS:
     if property_name == 'appSlotChest':
         use_chest = []
     else:
-        use_chest = [("Use Chest", "Use Chest's Dye", "")]
+        use_chest = [("Use Chest", "Use Chest's", "Use the same Dye currently applied to the Chest")]
         
     ZGSWTOR_PCS_Garment_Dyes.__annotations__[property_name] = bpy.props.EnumProperty(
         items= use_chest + dyes_items,
@@ -2717,9 +2833,8 @@ class ZGSWTOR_PCS_OT_designer(Operator):
         "• Setting in the SWTOR IO Tools preferences panel's Resources Directory field\n"
         "   the path to a SWTOR assets extraction's 'resources' folder.\n"
         "   Filling the Legacy Resources Directory field is optional.\n"
-
     )
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER', 'UNDO'}  # Is UNDO applicable?
 
 
     @classmethod
@@ -2739,6 +2854,80 @@ class ZGSWTOR_PCS_OT_designer(Operator):
         return {"FINISHED"}
 
 # endregion ###################################################################
+
+
+# #############################################################################
+# region PARSE JEDIPEDIA PC URL
+# #############################################################################
+class ZGSWTOR_PCS_OT_JedipediaURLparser(Operator):
+    bl_label = "Parse Jedipedia PC URL"
+    bl_idname = "zgswtor.pcs_jedipedia_url_parser"
+    bl_description = (
+        ""
+    )
+    bl_options = {'REGISTER'}  # UNDO isn't applicable
+
+
+    @classmethod
+    def poll(cls, context):
+        checks = requirements_checks()
+        return checks["resources"]
+    
+
+    jedipedia_pc_url: StringProperty(
+        name="Jedipedia's Player Character Designer URL",
+        description=(
+            ""
+        ),
+        default="",
+    )
+
+    def execute(self, context):
+        
+        bpy.context.window.cursor_set("WAIT")
+
+        zgswtor_pcs_jedipedia_pc_url = context.scene.zgswtor_pcs_jedipedia_pc_url
+        if zgswtor_pcs_jedipedia_pc_url == "" or not "?origin=" in zgswtor_pcs_jedipedia_pc_url:
+            bpy.context.window.cursor_set("DEFAULT")
+            return {"FINISHED"}
+        else:
+            self.jedipedia_pc_url = context.scene.zgswtor_pcs_jedipedia_pc_url
+            
+        pcs_sliders = context.scene.zgswtor_pcs_sliders
+        
+        # decompose url.
+        jp_url_blocks = self.jedipedia_pc_url.split("?")[1].split("&")
+        
+        setattr(pcs_sliders, 'pcs_class'  , jp_url_blocks[0].split("=")[1].replace("-", "_") )
+        setattr(pcs_sliders, 'pcs_species', jp_url_blocks[1].split("=")[1].replace("-", "_") )
+        setattr(pcs_sliders, 'pcs_gender' , jp_url_blocks[2].split("=")[1] )
+    
+        jp_sliders = jp_url_blocks[3].split("=")[1].split(".")
+        iter_jp_sliders = iter(jp_sliders)
+
+        
+        # Set body type.
+        setattr(pcs_sliders, 'pcs_bodytype', int(next(iter_jp_sliders)) )
+        
+        # Set rest of sliders.
+        pcs_sliders_labels = context.scene.zgswtor_pcs_sliders_labels
+        
+        for s in _SLIDERS_SLOTS:
+            if pcs_sliders_labels[s]:
+                setattr(pcs_sliders, s, int(next(iter_jp_sliders)) )
+
+    
+        context.scene.zgswtor_pcs_jedipedia_pc_url = ""
+
+        bpy.context.window.cursor_set("DEFAULT")
+
+        return {"FINISHED"}
+
+
+
+# endregion ###################################################################
+
+
 
 
 # #############################################################################
@@ -2877,6 +3066,7 @@ classes = (
     ZGSWTOR_PCS_Garment_Dyes,
 
     ZGSWTOR_PCS_OT_designer,
+    ZGSWTOR_PCS_OT_JedipediaURLparser,
     ZGSWTOR_PCS_OT_ArmorSetLoader,
     ZGSWTOR_PCS_OT_json_saver,
 )
@@ -2887,7 +3077,7 @@ def register():
     global _SWTOR_DATA
     
     if not _SWTOR_DATA:
-        load_swtor_bundled_data()
+        load_swtor_information()
 
     
     for cls in classes:
@@ -2959,6 +3149,21 @@ def register():
         update=full_legacy_checkbox_updater,
     )
     
+    bpy.types.Scene.zgswtor_pcs_jedipedia_pc_url = StringProperty(
+        name="Jedipedia's Player Character Designer URL",
+        description=(
+            "Paste the URL of a character designed in:\n"
+            "\n"
+            "• Jedipedia's Appearance Designer (carries body skin-only data), or\n"
+            "• Jedipedia's Outfit Designer (carries both body skin and armor gear's data)\n"
+            "\n"
+            "to copy their values to this Player Character Designer's menus and sliders."
+            "\n"  # to space this text from the field's value in the tooltip
+        ),
+    )
+
+    
+    
     # Run a function that produces a first refresh of the UI with default values
     # after the classes and properties' registrations have completed, to avoid
     # showing an incorrect complete set of labels and ranges.
@@ -2975,6 +3180,7 @@ def unregister():
     del bpy.types.Scene.zgswtor_pcs_interactive_mode
     del bpy.types.Scene.zgswtor_pcs_full_legacy_mode
     del bpy.types.Scene.zgswtor_pcs_mixed_legacy_mode
+    del bpy.types.Scene.zgswtor_pcs_jedipedia_pc_url
     
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)

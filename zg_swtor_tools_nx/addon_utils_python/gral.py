@@ -1,4 +1,3 @@
-# ----------------------------------------------------------------------------
 
 def get_documents_dir():
     """
@@ -116,7 +115,7 @@ def get_documents_dir():
     # fails or the configured directory does not exist.
     return home / "Documents"
 
-# ----------------------------------------------------------------------------
+
 
 def load_xml_file(file_path):
     """
@@ -158,7 +157,7 @@ def load_xml_file(file_path):
         print(f"An unexpected error occurred: {e}")
         raise
 
-# ----------------------------------------------------------------------------
+
 
 def load_json_file(file_path):
     """
@@ -202,5 +201,5 @@ def load_json_file(file_path):
         print(f"An unexpected error occurred: {e}")
         raise
 
-# ----------------------------------------------------------------------------
+
 

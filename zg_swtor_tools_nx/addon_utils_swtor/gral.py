@@ -1,5 +1,3 @@
-# ----------------------------------------------------------------------------
-
 def swtor_stb_to_dict(filepath, skip_empty=True):
     """
     Convert a SWTOR .stb string-table file into a dict of {full_id: text}.
@@ -92,12 +90,8 @@ def swtor_stb_to_dict_debug(filepath, limit=20):
     come from a real zero-length field in the file, or from text_offset
     pointing at the wrong place (misalignment).
     """
-    
-    
             
     import struct
-
-
 
     with open(filepath, "rb") as f:
         data = f.read()
@@ -121,4 +115,52 @@ def swtor_stb_to_dict_debug(filepath, limit=20):
         )
 
 # ----------------------------------------------------------------------------
+
+"""
+Extract .tar.zst archives (trusted JSON / binary game data) in Blender.
+
+Requires the `zstandard` package bundled with Blender's Python.
+"""
+
+
+
+def extract_tar_zst(archive_path: str, dest_dir: str) -> None:
+    """
+    Extract a .tar.zst archive into a directory, preserving its hierarchy.
+
+    The archive is assumed to be trusted: no path or link validation is done.
+
+    :param archive_path: Path to the .tar.zst file.
+    :param dest_dir: Directory to extract into; created if missing.
+    
+    :raises FileNotFoundError: If ``archive_path`` does not exist.
+    :raises zstandard.ZstdError: If the zstd stream is corrupt.
+    :raises tarfile.TarError: If the tar payload is malformed.
+    """
+    
+    import os
+    import tarfile
+
+    import zstandard  # so far bundled with Blender's Python
+
+    # Create the destination (and parents) if it does not exist yet.
+    os.makedirs(dest_dir, exist_ok=True)
+
+    with open(archive_path, "rb") as raw:
+        dctx = zstandard.ZstdDecompressor()
+
+        # read_across_frames=True reads concatenated zstd frames as a single
+        # stream, so multi-frame archives are not silently truncated.
+        with dctx.stream_reader(raw, read_across_frames=True) as stream:
+
+            # "r|" = forward-only stream mode, required because the
+            # decompressed stream is not seekable. Memory use stays bounded.
+            with tarfile.open(fileobj=stream, mode="r|") as tar:
+
+                # "fully_trusted" keeps tar contents unmodified and avoids
+                # the default-filter deprecation warning on newer Pythons.
+                # Binary and JSON files are written byte-for-byte either way.
+                tar.extractall(dest_dir, filter="fully_trusted")
+
+
 

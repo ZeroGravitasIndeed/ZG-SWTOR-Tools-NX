@@ -24,7 +24,7 @@ import bpy
 from bpy.types import Operator, Panel
 
 # In a package this would be: from . import progress_lib
-import zg_swtor_tools_nx.addon_utils.blender.progress_lib as progress_lib
+import zg_swtor_tools_nx.blender.progress_lib as progress_lib
 
 # Unique task key; prefix with the add-on name to avoid collisions.
 TASK_KEY = "progress_lib_example.demo"

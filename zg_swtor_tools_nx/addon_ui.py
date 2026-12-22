@@ -152,7 +152,7 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         # ------------------------
         tool_section = layout.box()
         
-        _SLIDERS_NAMES = (
+        _SLIDERS_SLOTS = (
             'appSlotHead',
             'appSlotAge',
             'appSlotComplexion',
@@ -164,14 +164,29 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
             'appSlotSkinColor',
         )
 
-        sliders = context.scene.zgswtor_pcs_sliders
-        sliders_labels = context.scene.zgswtor_pcs_sliders_labels
-        sliders_limits = context.scene.zgswtor_pcs_sliders_limits
-        slots = context.scene.zgswtor_pcs_slots
-        dyes = context.scene.zgswtor_pcs_dyes
+        pcs_sliders = context.scene.zgswtor_pcs_sliders
+        pcs_sliders_labels = context.scene.zgswtor_pcs_sliders_labels
+        pcs_sliders_limits = context.scene.zgswtor_pcs_sliders_limits
+        pcs_slots = context.scene.zgswtor_pcs_slots
+        pcs_dyes = context.scene.zgswtor_pcs_dyes
 
         heading = tool_section.column()
         heading.label(text="PLAYER CHARACTER DESIGNER")
+
+
+
+        # JEDIPEDIA URL PARSING BLOCK
+        col = tool_section.column()
+        col.label(text="Optional: Process Jedipedia URL")
+        col.prop(context.scene, "zgswtor_pcs_jedipedia_pc_url", text="")
+        
+        parse_button = tool_section.row()
+        parse_button.operator("zgswtor.pcs_jedipedia_url_parser", text="Process URL")
+        parse_button.scale_y = 0.9
+
+
+        tool_section.separator(type="LINE", factor=0.4)
+
 
         
         # tool_section.separator(type="LINE", factor=0.4)
@@ -191,9 +206,9 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         # split_col.label(text="Body Type")
         
         split_col=split.column()
-        split_col.prop(sliders, "pcs_class", text="")
-        split_col.prop(sliders, "pcs_gender", text="")
-        split_col.prop(sliders, "pcs_species", text="")
+        split_col.prop(pcs_sliders, "pcs_class", text="")
+        split_col.prop(pcs_sliders, "pcs_gender", text="")
+        split_col.prop(pcs_sliders, "pcs_species", text="")
         # split_col.prop(sliders, "pcs_bodytype", text="")
 
         # tool_section.separator(type="LINE", factor=0.4)
@@ -201,11 +216,12 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
 
         # SLIDERS BLOCK
 
-        # I want to preserve some 100 px or so for the second half.
+        # I want to preserve some 100 px or so for the right-side half.
         sidebar_width_px = context.region.width
+        
         fields_width_px = 110  # Desired width
-        labels_width_fac = (1 - (fields_width_px / sidebar_width_px) )
-        split=tool_section.split(factor=labels_width_fac)
+        rightside_width_fac = (1 - (fields_width_px / sidebar_width_px) )
+        split=tool_section.split(factor=rightside_width_fac)
         
         split.enabled = checks["swtor_io_tools"] and checks["resources"]
         split.alert = not split.enabled
@@ -220,8 +236,8 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         split_col.label(text="Body Type")
         
         labels_count = 0
-        for slider_name in _SLIDERS_NAMES:
-            slider_label = getattr(sliders_labels, slider_name)
+        for slider_slot in _SLIDERS_SLOTS:
+            slider_label = getattr(pcs_sliders_labels, slider_slot)
             if slider_label != "":
                 split_col.label(text=slider_label)
                 labels_count += 1
@@ -241,20 +257,20 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         split_col=split.column(align=False)
         
         # Body Type is its own block because it isn't
-        # in the _SLIDERS_NAMES list.
+        # in the _SLIDERS_SLOTS list.
         split_col_row = split_col.row(align=True)
-        split_col_row.prop(sliders, "pcs_bodytype", text="")
+        split_col_row.prop(pcs_sliders, "pcs_bodytype", text="")
         split_col_row.label(text=" of 4")
 
 
         # Rest of sliders
         split_col_row = split_col.row(align=False)
-        for slider_name in _SLIDERS_NAMES:
-            slider_label = getattr(sliders_labels, slider_name)
-            slider_limit = getattr(sliders_limits, slider_name)
+        for slider_slot in _SLIDERS_SLOTS:
+            slider_label = getattr(pcs_sliders_labels, slider_slot)
+            slider_limit = getattr(pcs_sliders_limits, slider_slot)
             if slider_label != "":
                 split_col_row = split_col.row(align=True)
-                split_col_row.prop(sliders, slider_name, text="")
+                split_col_row.prop(pcs_sliders, slider_slot, text="")
                 split_col_row.label(text=f" of {slider_limit}")
 
 
@@ -267,7 +283,7 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         # Alignment is its own thing, too.
         # We are putting it at the bottom.
         split_col_row = split_col.row(align=True)
-        split_col_row.prop(sliders, "pcs_alignment", text="")
+        split_col_row.prop(pcs_sliders, "pcs_alignment", text="")
         split_col_row.label(text="(0-5)")
 
 
@@ -299,23 +315,33 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         left_split, right_split = split, split
         
         left_split.operator("zgswtor.pcs_armor_set_loader",text="Load Armor Set")
-        right_split.prop(slots, "armor_set", text="")
+        right_split.prop(pcs_slots, "armor_set", text="")
         
         
         split=tool_section.split(factor=0.2,align=True)
         left_split, right_split = split.column(align=True), split.column(align=True)
         
+        # for slot_name in _GARMENT_SLOTS.keys():
+            
+        #     left_split.label(text=_GARMENT_SLOTS[slot_name])
+        #     # left_split.separator(type="SPACE", factor=0.5)
+            
+        #     row = right_split.row()
+        #     row.prop(pcs_slots, slot_name, text="")
+        #     row.prop(pcs_dyes, slot_name, text="")
+        #     # right_split.separator(type="SPACE", factor=0.5)
+        
+        split=tool_section.split(factor=rightside_width_fac)
+        left_split, right_split = split.column(), split.column()
+
         for slot_name in _GARMENT_SLOTS.keys():
             
-            left_split.label(text=_GARMENT_SLOTS[slot_name])
-            left_split.label()
-            left_split.separator(type="SPACE", factor=0.5)
+            split = left_split.split()
+            split_labels, split_inputs = split, split
+            split_labels.label(text=_GARMENT_SLOTS[slot_name])
+            split_inputs.prop(pcs_slots, slot_name, text="")
             
-            right_split.prop(slots, slot_name, text="")
-            right_split.prop(dyes, slot_name, text="Dye")
-            right_split.separator(type="SPACE", factor=0.5)
-        
-        
+            right_split.prop(pcs_dyes, slot_name, text="")
         
         
         
@@ -325,7 +351,7 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
         tool_section.separator(type="LINE", factor=0.4)
 
         # Interactive Mode checkbox.
-        split = tool_section.split(factor=labels_width_fac)
+        split = tool_section.split(factor=rightside_width_fac)
         split_left, split_right = split.row(), split.row()
         
         split_left.enabled = checks["swtor_io_tools"] and checks["resources"]

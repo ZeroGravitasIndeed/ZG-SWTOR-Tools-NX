@@ -237,6 +237,76 @@ def resolve_ipp(resources_path, ipp, body_type):
 
 swtor_resources_dir = r"D:\SWTOR 3D\SWTOR ASSETS\SWTOR EXTRACTION 64\resources"
 
-results = resolve_ipp(swtor_resources_dir, "ipp.class.spy.quest.tdps2.t1x1.chest", "bmn")
+# results = resolve_ipp(swtor_resources_dir, "ipp.class.spy.quest.tdps2.t1x1.chest", "bmn")
+
+
+# Test of indexing all nodes by some criteria.
+
+def index_buckets_nodes(resources_path):
+    """Returns the raw payload bytes of the bucket node named `ipp`, or
+    raises IppResolveError if no bucket contains it."""
+    
+    nodes_idx = {}
+    
+    node_path = "ipp."
+    
+    try:
+        needle = node_path.encode("ascii") + b"\x00"
+    except UnicodeEncodeError as e:
+        raise IppResolveError(f"'{node_path}' contains non-ASCII characters, node names are ASCII: {e}") from e
+
+    # Get list of buckets' filepaths
+    bucket_glob = os.path.join(resources_path, "systemgenerated", "buckets", "*.bkt")
+    bucket_paths = glob.glob(bucket_glob)
+    if not bucket_paths:
+        raise IppResolveError(f"No bucket files match {bucket_glob}")
+
+    references = 0
+    
+    # Read bucket
+    for bucket_path in bucket_paths:
+        try:
+            with open(bucket_path, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            raise IppResolveError(f"Could not read bucket '{bucket_path}': {e}") from e
+
+
+        pos = data.find(needle)
+        while pos != -1:
+            payload = _node_payload(data, pos, needle)
+            if payload is not None:
+                log.debug(f"'{node_path}' found in '{bucket_path}', payload is {len(payload)} byte(s)")
+                return payload
+            references += 1
+            pos = data.find(needle, pos + 1)
+
+    raise IppResolveError(
+        f"'{node_path}' not found in any of {len(bucket_paths)} bucket(s) under {resources_path} "
+        f"({references} reference(s) to that name, none of them a node header)"
+    )
+# Example: find_ipp_payload("/mnt/TOR/resources", "ipp.class.spy.quest.tdps2.t1x1.chest") -> b"\xcc\x02\xed..."
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 pass
