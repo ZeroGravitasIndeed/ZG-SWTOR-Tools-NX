@@ -20,12 +20,19 @@ import shutil
 import time
 
 # This add-on's modules imports
-from .addon_utils_python.gral import load_xml_file, load_json_file
+from .addon_utils_python.gral import load_xml_file, load_json_file, save_pickle_file, load_pickle_file
 from .addon_utils_blender.gral import get_cache_dir
-from .addon_utils_swtor.gral import swtor_stb_to_dict
+from .addon_utils_swtor.stb_decode import decode_stb
+from .addon_utils_swtor.gral import resources_version
 
+# Progress Bar
+import zg_swtor_tools_nx.addon_utils_blender.progress_lib as progress_lib
+# Unique task key; prefix with the add-on name to avoid collisions.
+PROGRESS_BAR_TASKS_PREFIX = "zg_swtor_tools_nx.pcs_designer."
 
 from .addon_checks import requirements_checks
+
+
 
 
 # #############################################################################
@@ -47,8 +54,9 @@ ADDON_CACHE_DIR = get_cache_dir(subfolder="pcs_designer")
 # -----------------------------------------------------------------------------
 
 # For passing objects that could have associated .clo files.
-clo_heads = []
-clo_hairs = []
+clo_heads       = []
+clo_hairs       = []
+clo_facehairs   = []
 
 # Holder for loaded SWTOR data resources stored in this add-on's subfolders.
 _SWTOR_DATA = {}
@@ -179,102 +187,132 @@ def delete_collection_recursive(collection):
 
 def load_swtor_information():
     '''
-    Loads and parses nodes and stb files' data and stores it all 
-    in a _SWTOR_DATA "constant", which gets cached to storage and
-    reused in every session until a game update demands regeneration.
+    Attempts loading a file containing the pickled _SWTOR_DATA dict
+    that holds all the information read in the SWTOR assets extraction
+    by read_swtor_information_from_assets_extraction().
     '''
-    print('Start loading SWTOR JSON data')
+        
     
-    checks = requirements_checks()
+    # checks = requirements_checks()
     
     global _SWTOR_DATA
-
-    # Try finding and loading a cached data file first
-    if os.path.isfile(ADDON_CACHE_DIR + "/swtor_data.json"):
-        with open(ADDON_CACHE_DIR + "/swtor_data.json", 'r') as json_file:
-            print("\n\nLoading parsed SWTOR data from persistent storage")
-            time_start = time.time()
-            _SWTOR_DATA = json.load(json_file)
-            time_finish = time.time()
-            print(f"Data loaded in {time_finish - time_start} s.")
+        
+    # Try finding and loading a cached data file first.
+    # -------------------------------------------------
+    if os.path.isfile(ADDON_CACHE_DIR + "/swtor_data.pickle"):
+        print("\n\nLoading parsed SWTOR data from persistent storage")
+        time_start = time.time()
+        _SWTOR_DATA = load_pickle_file(ADDON_CACHE_DIR + "/swtor_data.pickle")
+        time_finish = time.time()
+        print(f"Data loaded in {time_finish - time_start} s.")
     else:
         _SWTOR_DATA = {}
 
 
-    if not _SWTOR_DATA:
-        
-        # Setting up required functions, resources data directories, etc.
-        print("\n\nReady game data readers")
 
-        from .addon_utils_swtor.node_cache import build_index, dump, filter_index
-        from .addon_utils_swtor.gom_decode import decode_node
-        from .addon_utils_swtor.gom_schema import load_schema, names_from_jedipedia
-        from .addon_utils_swtor.stb_decode import decode_stb
-
-        swtor_io_tools_prefs = bpy.context.preferences.addons["swtor_io_tools"].preferences
-        swtor_resources_dir = getattr(swtor_io_tools_prefs, "swtor_resources_dir")
-        swtor_legacy_resources_dir = getattr(swtor_io_tools_prefs, "swtor_legacy_resources_dir")
-        
-        bucket_dir = os.path.join(swtor_resources_dir, "systemgenerated/buckets")
-        client_gom = os.path.join(swtor_resources_dir, "systemgenerated/client.gom")
-        
-        jedipedia_client_gom = ADDON_FOLDER / 'addon_utils_swtor' / 'client_gom.json'
+def read_swtor_information_from_assets_extraction():
+    '''
+    Reads and parses nodes and stb files' data and stores it all 
+    in a _SWTOR_DATA "constant", which gets cached to storage and
+    reused in every session until a game update demands regeneration.
+    '''
+    
+    # checks = requirements_checks()
+    
+    global _SWTOR_DATA
 
 
+    progress_lib.start(PROGRESS_BAR_TASKS_PREFIX + "pcs", text="Process pcs nodes")
+    progress_lib.start(PROGRESS_BAR_TASKS_PREFIX + "itm", text="Process itm nodes")
+    
+    
+    # Setting up required functions, resources data directories, etc.
+    print("\n\nReady game data readers")
 
-        # STRINGS DATA.
-        # =============
-        # REMINDER: the strings' keys are int, not str.
-        
+    from .addon_utils_swtor.node_cache import build_index, dump, filter_index
+    from .addon_utils_swtor.gom_decode import decode_node
+    from .addon_utils_swtor.gom_schema import load_schema, names_from_jedipedia
+    from .addon_utils_swtor.stb_decode import decode_stb
 
-        # Load pcs strings.
-        # -----------------
-        # For labelling the sliders, bith current and legacy
-        # (we assume they haven't changed through versions,
-        # only increased in number).
-        print('\n\nLoading pcs labels')
-        _SWTOR_DATA['pcs_labels'] = decode_stb(swtor_resources_dir + "/en-us/str/pcs.stb", str_keys=True)
-
-        # Load itm strings.
-        # -----------------
-        # For handling armor gear's in-game names.
-        # We need also a reversed keys:values version.
-        print('\n\nLoading itm labels')
-        _SWTOR_DATA['itm_labels'] = decode_stb(swtor_resources_dir + "/en-us/str/itm.stb", str_keys=True)
+    swtor_io_tools_prefs = bpy.context.preferences.addons["swtor_io_tools"].preferences
+    swtor_resources_dir = getattr(swtor_io_tools_prefs, "swtor_resources_dir")
+            
+    bucket_dir = os.path.join(swtor_resources_dir, "systemgenerated/buckets")
+    client_gom = os.path.join(swtor_resources_dir, "systemgenerated/client.gom")
+    jedipedia_client_gom = ADDON_FOLDER / 'addon_utils_swtor' / 'client_gom.json'
 
 
+    # VERSION DATA.
+    # =============
+    # As we can't derive the Game Update version number,
+    # we will use the database version time stamp stored
+    # in version.txt
+    
+    _SWTOR_DATA['version'] = resources_version(swtor_resources_dir)
 
-        # NODES DATA.
-        # ===========
-
-        # Load programmer-friendly node fields names schema
-        # to be used by decode_node()
-        schema = load_schema(client_gom)
-        schema.add_name_sources(names_from_jedipedia(jedipedia_client_gom))
 
 
-        # Load pcs nodes.
-        # ---------------
-        print('\n\nSelecting pcs nodes')
-        bucketed_nodes_filtered_by_fqn_idx = build_index(bucket_dir, fqn_filter="pcs.")
-        
-        print('\nLoading pcs nodes')
-        amount  = len(bucketed_nodes_filtered_by_fqn_idx)
-        amount_length = len(str(amount))
-        count  = 0
-        
-        nodes_data = {}
-        
+    # STRINGS DATA.
+    # =============
+    
+    # Load pcs strings.
+    # -----------------
+    # For labelling the sliders, bith current and legacy
+    # (we assume they haven't changed through versions,
+    # only increased in number).
+    print('\n\nLoading pcs labels')
+    
+    _SWTOR_DATA['pcs_labels'] = decode_stb(swtor_resources_dir + "/en-us/str/pcs.stb", str_keys=True)
+
+    # Load itm strings.
+    # -----------------
+    # For handling armor gear's in-game names.
+    # We need also a reversed keys:values version.
+    print('\n\nLoading itm labels')
+
+    _SWTOR_DATA['itm_labels'] = decode_stb(swtor_resources_dir + "/en-us/str/itm.stb", str_keys=True)
+
+
+
+    # NODES DATA.
+    # ===========
+
+    # Load programmer-friendly node fields names schema
+    # to be used by decode_node()
+    schema = load_schema(client_gom)
+    schema.add_name_sources(names_from_jedipedia(jedipedia_client_gom))
+
+
+    # Load pcs nodes.
+    # ---------------
+    print('\n\nSelecting pcs nodes')
+
+    bucketed_nodes_filtered_by_fqn_idx = build_index(bucket_dir, fqn_filter="pcs.")
+    
+    print('\nLoading pcs nodes')
+
+    amount  = len(bucketed_nodes_filtered_by_fqn_idx)
+    chars_length = len(str(amount))
+    count  = 0
+    progress_bar_interval = int(amount / 20)
+
+    nodes_data = {}
+
+    with progress_lib.task(PROGRESS_BAR_TASKS_PREFIX + "pcs", amount, f"Processing {amount} pcs nodes", refresh=True) as progress_bar:
+
         for node_fqn in bucketed_nodes_filtered_by_fqn_idx.keys():
-            # These blank "….index" nodes seem to happen
-            # in some node trees without any logic, so,
-            # we better have this covered.
-            if node_fqn.endswith(".index"):
+            # These blank "….index" nodes seem to happen in some node trees without any logic, so,
+            # we better have this covered. Also, filtering out some test nodes.
+            if node_fqn.endswith(".index") or ".qa." in node_fqn or ".test." in node_fqn:
                 continue
 
+            # Update the progress bar every 5% so as not to slow down things too muuch.
+            # Placed before 1st increment to produce a first bar update at the beginning.
+            if count / progress_bar_interval == int( count / progress_bar_interval):
+                progress_bar.step(amount=progress_bar_interval)
+
             count += 1
-            count_length = len(str(count))
-            print(f"{count: >{amount_length}} of {amount} - {node_fqn}")
+            print(f"{count: >{chars_length}} of {amount} - {node_fqn}")
             
             node_payload = dump(bucket_dir, node_fqn, index=bucketed_nodes_filtered_by_fqn_idx, strip_pad=False)
             node_data = decode_node(node_payload, schema=schema)
@@ -282,112 +320,217 @@ def load_swtor_information():
             
         _SWTOR_DATA['pcs_nodes'] = nodes_data
         
+        # To ensure showing a 100% upon completion,
+        # in case the math leaves at 99%.
+        progress_bar.step(amount=progress_bar_interval)
 
-        # Load dynamic nodes.
-        # -------------------
-        print('\n\nLoading dynamic nodes')
+    # Load dynamic nodes.
+    # -------------------
+    print('\n\nLoading dynamic nodes')
 
-        bucketed_nodes_filtered_by_fqn_idx = build_index(bucket_dir, fqn_filter="dynamic.")
-        amount  = len(bucketed_nodes_filtered_by_fqn_idx)
-        amount_length = len(str(amount))
+
+    bucketed_nodes_filtered_by_fqn_idx = build_index(bucket_dir, fqn_filter="dynamic.")
+    amount  = len(bucketed_nodes_filtered_by_fqn_idx)
+    chars_length = len(str(amount))
+    count  = 0
+
+    nodes_data = {}
+    
+    for node_fqn in bucketed_nodes_filtered_by_fqn_idx.keys():
+        # These blank "….index" nodes seem to happen
+        # in some node trees without any logic, so,
+        # we better have this covered.
+        if node_fqn.endswith(".index"):
+            continue
+
+        count += 1
+        print(f"{count: >{chars_length}} of {amount} - {node_fqn}")
+        
+        node_payload = dump(bucket_dir, node_fqn, index=bucketed_nodes_filtered_by_fqn_idx, strip_pad=False)
+        node_data = decode_node(node_payload, schema=schema)
+        nodes_data[node_fqn] = node_data
+        
+    _SWTOR_DATA['dynamic_nodes'] = nodes_data
+
+
+
+    # Load appAlignmentAppearancePrototype node (dark side corruption).
+    # -----------------------------------------------------------------
+    print('\n\nLoading Dark Side Corruption appAlignmentAppearancePrototype node')
+    
+    bucketed_node = build_index(bucket_dir, fqn_filter="appAlignmentAppearancePrototype", match="exact")
+    
+    node_payload = dump(bucket_dir, "appAlignmentAppearancePrototype", index=bucketed_node, strip_pad=False)
+    node_data = decode_node(node_payload, schema=schema)
+        
+    _SWTOR_DATA['appAlignmentAppearancePrototype'] = node_data
+
+        
+
+    # LEGACY NODES DATA.
+    # ==================
+
+    # Load legacy pcs nodes.
+    # ----------------------
+    # They were exported as JSON out of parsing Game Update 7.5's
+    # resources folder's buckets with the same decoder we are using
+    # on current SWTOR releases' ones, so that their formats match.
+    # 
+    # As it is not that costly, I'm loading them no matter if
+    # there is no legacy folder selected.
+    print('\n\nLoading legacy pcs nodes')
+    nodes_data = {}
+    zip_path = ADDON_SWTOR_DATA / "legacy_pcs_nodes.zip"
+    
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        
+        amount  = len(archive.namelist())
+        chars_length = len(str(amount))
         count  = 0
 
-        nodes_data = {}
+        for file_path in archive.namelist():
+            count += 1
+            print(f"{count: >{chars_length}} of {amount} - {file_path}")
+
+            if file_path.endswith("/"):  # omit directory entries
+                continue
+            with archive.open(file_path) as file:
+                data = json.load(file)
+                key = Path(file_path).stem
+                nodes_data[key] = data
+                
+        _SWTOR_DATA['legacy_pcs_nodes'] = nodes_data
+
+
+    # Load legacy dynamic nodes.
+    # --------------------------
+    # They were exported as JSON out of parsing Game Update 7.5's
+    # resources folder's buckets with the same decoder we are using
+    # on current SWTOR releases' ones, so that their formats match.
+    # 
+    # As it is not that costly, I'm loading them no matter if
+    # there is no legacy folder selected.
+    print('\n\nLoading legacy dynamic nodes')
+    nodes_data = {}
+    zip_path = ADDON_SWTOR_DATA / "legacy_dynamic_nodes.zip"
+    
+    with zipfile.ZipFile(zip_path, "r") as archive:
         
+        amount  = len(archive.namelist())
+        chars_length = len(str(amount))
+        count  = 0
+
+        for file_path in archive.namelist():
+            count += 1
+            print(f"{count: >{chars_length}} of {amount} - {file_path}")
+
+            if file_path.endswith("/"):  # omit directory entries
+                continue
+            with archive.open(file_path) as file:
+                data = json.load(file)
+                key = Path(file_path).stem
+                nodes_data[key] = data
+                
+        _SWTOR_DATA['legacy_dynamic_nodes'] = nodes_data
+
+
+
+    # Load itm nodes that are armor gear.
+    # -----------------------------------
+    # Wearable bit set ( = value & (1 << 21) != 0).
+
+    print('\n\nLoading itm nodes')
+
+    bucketed_nodes_filtered_by_fqn_idx = build_index(bucket_dir, fqn_filter="itm.")
+    amount  = len(bucketed_nodes_filtered_by_fqn_idx)
+    chars_length = len(str(amount))
+    count  = 0
+    progress_bar_interval = int(amount / 20)
+
+    nodes_data = {}
+    names_to_itm = {}
+    
+    # Function to detect armor itm nodes.
+    def check_armor_wearable_flags(value: int) -> bool:
+        # in itmSlotTypes's int value:
+        # - Armor is bitflag 1.
+        # - Wearable is bitflag 21.
+        # Both have to be != 0 for the itm to be an armor gear element.
+        mask = (1 << 0) | (1 << 20)
+        return (value & mask) == mask
+
+    with progress_lib.task(PROGRESS_BAR_TASKS_PREFIX + "itm", amount, f"Processing {amount} itm nodes", refresh=True) as progress_bar:
+                    
         for node_fqn in bucketed_nodes_filtered_by_fqn_idx.keys():
             # These blank "….index" nodes seem to happen
             # in some node trees without any logic, so,
             # we better have this covered.
-            if node_fqn.endswith(".index"):
+            if node_fqn.endswith(".index") or ".qa." in node_fqn or ".test" in node_fqn:
                 continue
 
+            # Update the progress bar every 5% so as not to slow down things too muuch.
+            # Placed before 1st increment to produce a first bar update at the beginning.
+            if count / progress_bar_interval == int( count / progress_bar_interval):
+                progress_bar.step(amount=progress_bar_interval)
+
+
             count += 1
-            count_length = len(str(count))
-            print(f"{count: >{amount_length}} of {amount} - {node_fqn}")
+            print(f"{count: >{chars_length}} of {amount} - {node_fqn}", end="")
             
             node_payload = dump(bucket_dir, node_fqn, index=bucketed_nodes_filtered_by_fqn_idx, strip_pad=False)
             node_data = decode_node(node_payload, schema=schema)
-            nodes_data[node_fqn] = node_data
+            if not check_armor_wearable_flags(int(node_data['itmTypeBitSet'])):
+                print()
+            else:
+                print(" - IS ARMOR")
+                ingame_name = _SWTOR_DATA['itm_labels'].get(node_data['itmNameEncoded'][8:], "NAME NOT FOUND")
+                slot = node_data['itmSlotTypes'][0].replace("conSlotEquipHuman", "").lower()
+                
+                if not isinstance(names_to_itm.get(slot), dict):
+                    names_to_itm[slot] = {}
+                names_to_itm[slot][ingame_name] = node_fqn
+                
+                node_reduced_data = {
+                    'ingame_name'   : ingame_name,
+                    'slot'          : slot,  # non-standard
+
+                    'itmIcon'                           : node_data['itmIcon'],
+                    'itmRequiredAlignmentTier'          : node_data['itmRequiredAlignmentTier'],
+                    'itmAppearanceSpecPerPlayerClass'   : node_data['itmAppearanceSpecPerPlayerClass'],
+                    'itmAppearanceSpec'                 : node_data['itmAppearanceSpec'],
+                    'itmGenderRequired'                 : node_data['itmGenderRequired'],
+                    'itmIcon'                           : node_data['itmIcon'],
+                }
+                nodes_data[node_fqn] = node_data
+                
+        # To ensure showing a 100% upon completion,
+        # in case the math leaves at 99%.
+        progress_bar.step(amount=amount)
+
+        
+    _SWTOR_DATA['itm_nodes'] = nodes_data
+    _SWTOR_DATA['itm_names'] = names_to_itm
+
+    print('\n\nSWTOR data parsed')
+
+
+
+    # Save parsed data as a Pickle file for reuse.
+    # --------------------------------------------
+    print("\nSaving parsed SWTOR data to persistent storage for further sessions. Please wait (takes about a minute)...")
+    time_start = time.time()
+    save_pickle_file(_SWTOR_DATA, ADDON_CACHE_DIR + "/swtor_data.pickle")
+    time_finish = time.time()
+    print(f"Data pickled in {time_finish - time_start} s.")
+
+
+    # Deactivate and hide progress bars
+    progress_lib.finish(PROGRESS_BAR_TASKS_PREFIX + "pcs")
+    progress_lib.finish(PROGRESS_BAR_TASKS_PREFIX + "itm")
             
-        _SWTOR_DATA['dynamic_nodes'] = nodes_data
-
-
-        # Load appAlignmentAppearancePrototype node (dark side corruption).
-        # -----------------------------------------------------------------
-        print('\n\nLoading Dark Side Corruption appearance node')
-        
-        bucketed_node = build_index(bucket_dir, fqn_filter="appAlignmentAppearancePrototype", match="exact")
-        
-        node_payload = dump(bucket_dir, "appAlignmentAppearancePrototype", index=bucketed_node, strip_pad=False)
-        node_data = decode_node(node_payload, schema=schema)
-            
-        _SWTOR_DATA['appAlignmentAppearancePrototype'] = node_data
-
-            
-
-        # LEGACY NODES DATA.
-        # ==================
-
-        # Load legacy pcs nodes.
-        # ----------------------
-        # They were exported as JSON out of parsing Game Update 7.5's
-        # resources folder's buckets with the same decoder we are using
-        # on current SWTOR releases' ones, so that their formats match.
-        # 
-        # As it is not that costly, I'm loading them no matter if
-        # there is no legacy folder selected.
-        print('\n\nLoading legacy pcs nodes')
-        nodes_data = {}
-        zip_path = ADDON_SWTOR_DATA / "legacy_pcs_nodes.zip"
-        
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            for file_path in archive.namelist():
-                if file_path.endswith("/"):  # omit directory entries
-                    continue
-                with archive.open(file_path) as file:
-                    data = json.load(file)
-                    key = Path(file_path).stem
-                    nodes_data[key] = data
-                    
-            _SWTOR_DATA['legacy_pcs_nodes'] = nodes_data
-
-
-        # Load legacy dynamic nodes.
-        # --------------------------
-        # They were exported as JSON out of parsing Game Update 7.5's
-        # resources folder's buckets with the same decoder we are using
-        # on current SWTOR releases' ones, so that their formats match.
-        # 
-        # As it is not that costly, I'm loading them no matter if
-        # there is no legacy folder selected.
-        print('\n\nLoading legacy dynamic nodes')
-        nodes_data = {}
-        zip_path = ADDON_SWTOR_DATA / "legacy_dynamic_nodes.zip"
-        
-        with zipfile.ZipFile(zip_path, "r") as archive:
-            for file_path in archive.namelist():
-                if file_path.endswith("/"):  # omit directory entries
-                    continue
-                with archive.open(file_path) as file:
-                    data = json.load(file)
-                    key = Path(file_path).stem
-                    nodes_data[key] = data
-                    
-            _SWTOR_DATA['legacy_dynamic_nodes'] = nodes_data
-
-
-        print('\n\nSWTOR data parsed')
-
-
-
-
-        # Save parsed data as a JSON file for reuse
-        with open(ADDON_CACHE_DIR + "/swtor_data.json", 'w') as json_file:
-            print("\nSaving parsed SWTOR data to persistent storage for further sessions")
-            time_start = time.time()
-            json.dump(_SWTOR_DATA, json_file)
-            time_finish = time.time()
-            print(f"Data saved in {time_finish - time_start} s.")
+    pass
+    
+    
     
 
 def load_swtor_xml_data():
@@ -806,19 +949,21 @@ def _run_once_after_register_or_new_doc():
     '''
     # Make sure Blender has a valid context before invoking.
     # return
-    try:
-        parse_pcs_node_and_sliders(None, bpy.context)
+    checks = requirements_checks()
+    if checks['pcs_cache']:
+        try:
+            parse_pcs_node_and_sliders(None, bpy.context)
+            
+            # force UI redraw
+            for area in bpy.context.screen.areas:
+                if area.type == 'VIEW_3D':
+                    area.tag_redraw()
         
-        # force UI redraw
-        for area in bpy.context.screen.areas:
-            if area.type == 'VIEW_3D':
-                area.tag_redraw()
-    
-    except RuntimeError as e:
-        print(f"Could not do first run: {e}")
+        except RuntimeError as e:
+            print(f"Could not do first run: {e}")
 
-    # Returning None means: don't run this timer again.
-    return None
+        # Returning None means: don't run this timer again.
+        return None
 
 
 @persistent
@@ -1382,7 +1527,7 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
         if hair_attachments:
             for hair_attachment in hair_attachments:
                 hair_attachment_id = hair_attachment.get("id")
-                if int(hair_attachment_id) in appAppearanceSlotAttachments:
+                if hair_attachment_id in appAppearanceSlotAttachments:
                     hair_attachment_path = [hair_attachment.get("filename")]
                     hair_models += hair_attachment_path
         hair_models = [process_wildcards(item, bodytype_code) for item in hair_models]
@@ -1444,10 +1589,14 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
         if facehair_attachments:
             for facehair_attachment in facehair_attachments:
                 facehair_attachment_id = facehair_attachment.get("id")
-                if int(facehair_attachment_id) in appAppearanceSlotAttachments:
+                if facehair_attachment_id in appAppearanceSlotAttachments:
                     facehair_attachment_path = [facehair_attachment.get("filename")]
                     facehair_models += facehair_attachment_path
         facehair_models = [process_wildcards(item, bodytype_code) for item in facehair_models]
+
+        # facehairs can have associated .clo files
+        global clo_facehairs
+        clo_facehairs = facehair_models
 
 
         # -------------------------------
@@ -2421,6 +2570,11 @@ def process_pcs_data(self, context, ami_data, bodytype_code, pcs_node_fqn):
 
 def generate_character(self, context):
     
+    # global _SWTOR_DATA
+    # if not _SWTOR_DATA:
+    #     load_swtor_information()
+    
+    
     # Process slider data
     ami_data, bodytype_code, fqn = parse_pcs_node_and_sliders(self, context)
     
@@ -2506,7 +2660,7 @@ def generate_character(self, context):
 
 def add_clo_bones(self, context):
     
-    if not clo_heads and not clo_hairs:
+    if not clo_heads and not clo_hairs and not clo_facehairs:
         return    
     
     # Determine .clo files to use.
@@ -2524,6 +2678,11 @@ def add_clo_bones(self, context):
         clo_hair_filepath = os.path.join(swtor_resources_dir, f"{clo_hair[1:-4]}.clo")
         if os.path.isfile(clo_hair_filepath):
             clo_filepaths += [clo_hair_filepath]
+            
+    for clo_facehair in clo_facehairs:
+        clo_facehair_filepath = os.path.join(swtor_resources_dir, f"{clo_facehair[1:-4]}.clo")
+        if os.path.isfile(clo_facehair_filepath):
+            clo_filepaths += [clo_facehair_filepath]
 
     if not clo_filepaths:
         return
@@ -2923,9 +3082,46 @@ class ZGSWTOR_PCS_OT_JedipediaURLparser(Operator):
 
         return {"FINISHED"}
 
+# endregion ###################################################################
 
+
+
+
+
+# #############################################################################
+# region PROCESS SWTOR GAME DATA
+# #############################################################################
+class ZGSWTOR_PCS_OT_ProcessSwtorData(Operator):
+    bl_label = "Process SWTOR Data"
+    bl_idname = "zgswtor.process_swtor_data"
+    bl_description = (
+        "Reads a SWTOR assets extraction's files to build up-to-date data\n"
+        "on player characters's attributes and armor gear, and save it as\n"
+        "a JSON file of cached information.\n"
+        "\n"
+        "It will typically be executed every time there is a new Game Update"
+    )
+    bl_options = {'REGISTER'}  # UNDO isn't applicable
+
+
+    @classmethod
+    def poll(cls, context):
+        checks = requirements_checks()
+        return not checks["pcs_cache"]
+    
+    def execute(self, context):
+        
+        bpy.context.window.cursor_set("WAIT")
+
+        read_swtor_information_from_assets_extraction()
+        
+        bpy.context.window.cursor_set("DEFAULT")
+        
+        return {"FINISHED"}
 
 # endregion ###################################################################
+
+
 
 
 
@@ -2954,6 +3150,11 @@ class ZGSWTOR_PCS_OT_ArmorSetLoader(Operator):
         bpy.context.window.cursor_set("DEFAULT")
 
         return {"FINISHED"}
+
+# endregion ###################################################################
+
+
+
 
 
 
@@ -3065,6 +3266,7 @@ classes = (
     ZGSWTOR_PCS_Garment_Slots,
     ZGSWTOR_PCS_Garment_Dyes,
 
+    ZGSWTOR_PCS_OT_ProcessSwtorData,
     ZGSWTOR_PCS_OT_designer,
     ZGSWTOR_PCS_OT_JedipediaURLparser,
     ZGSWTOR_PCS_OT_ArmorSetLoader,
@@ -3079,11 +3281,12 @@ def register():
     if not _SWTOR_DATA:
         load_swtor_information()
 
-    
+
+
     for cls in classes:
         bpy.utils.register_class(cls)
 
-    # Set on new document event to trigger a fn that will call _run_once_after_register_or_new_doc
+    # Set on new document event to trigger a fn that will call _run_once_after_register_or_new_doc.
     if on_document_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(on_document_load)
         
@@ -3093,8 +3296,6 @@ def register():
     bpy.types.Scene.zgswtor_pcs_slots          = PointerProperty(type=ZGSWTOR_PCS_Garment_Slots)
     bpy.types.Scene.zgswtor_pcs_dyes           = PointerProperty(type=ZGSWTOR_PCS_Garment_Dyes)
     
-    
-
     bpy.types.Scene.zgswtor_pcs_interactive_mode = BoolProperty(
         name="Interactive Mode",
         description=(
@@ -3163,7 +3364,6 @@ def register():
     )
 
     
-    
     # Run a function that produces a first refresh of the UI with default values
     # after the classes and properties' registrations have completed, to avoid
     # showing an incorrect complete set of labels and ranges.
@@ -3187,7 +3387,7 @@ def unregister():
 
     if on_document_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_document_load)
-        
+
 # Allows running the file directly from Blender's Text Editor for testing.
 if __name__ == "__main__":
     register()

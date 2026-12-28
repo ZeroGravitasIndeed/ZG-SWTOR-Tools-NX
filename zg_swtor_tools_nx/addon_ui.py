@@ -14,6 +14,15 @@ Y_SCALING_INFO = 0.75
 Y_SCALING_SPACER = 0.6
 
 
+# Progress Bar
+import zg_swtor_tools_nx.addon_utils_blender.progress_lib as progress_lib
+# Unique task key; prefix with the add-on name to avoid collisions.
+PROGRESS_BAR_TASKS_PREFIX = "zg_swtor_tools_nx.pcs_designer."
+
+
+
+
+
 
 # ################################################################################
 # 3D VIEWPORT SIDEBAR
@@ -150,241 +159,277 @@ class ZGSWTOR_PT_character_designer(bpy.types.Panel):
 
         # region pcs_designer UI
         # ------------------------
-        tool_section = layout.box()
         
-        _SLIDERS_SLOTS = (
-            'appSlotHead',
-            'appSlotAge',
-            'appSlotComplexion',
-            'appSlotEyeColor',
-            'appSlotFaceHair',
-            'appSlotFacePaint',
-            'appSlotHair',
-            'appSlotHairColor',
-            'appSlotSkinColor',
-        )
+        TASK_KEY = "zg_swtor_tools_nx.pcs_designer"
 
-        pcs_sliders = context.scene.zgswtor_pcs_sliders
-        pcs_sliders_labels = context.scene.zgswtor_pcs_sliders_labels
-        pcs_sliders_limits = context.scene.zgswtor_pcs_sliders_limits
-        pcs_slots = context.scene.zgswtor_pcs_slots
-        pcs_dyes = context.scene.zgswtor_pcs_dyes
-
-        heading = tool_section.column()
-        heading.label(text="PLAYER CHARACTER DESIGNER")
-
-
-
-        # JEDIPEDIA URL PARSING BLOCK
-        col = tool_section.column()
-        col.label(text="Optional: Process Jedipedia URL")
-        col.prop(context.scene, "zgswtor_pcs_jedipedia_pc_url", text="")
-        
-        parse_button = tool_section.row()
-        parse_button.operator("zgswtor.pcs_jedipedia_url_parser", text="Process URL")
-        parse_button.scale_y = 0.9
-
-
-        tool_section.separator(type="LINE", factor=0.4)
-
-
-        
-        # tool_section.separator(type="LINE", factor=0.4)
-
-
-        # MENUS BLOCK
-        
-        split=tool_section.split(factor=0.35)
-        split.enabled = checks["swtor_io_tools"] and checks["resources"]
-        split.alert = not split.enabled
-
-        
-        split_col=split.column()
-        split_col.label(text="Class")
-        split_col.label(text="Gender")
-        split_col.label(text="Species")
-        # split_col.label(text="Body Type")
-        
-        split_col=split.column()
-        split_col.prop(pcs_sliders, "pcs_class", text="")
-        split_col.prop(pcs_sliders, "pcs_gender", text="")
-        split_col.prop(pcs_sliders, "pcs_species", text="")
-        # split_col.prop(sliders, "pcs_bodytype", text="")
-
-        # tool_section.separator(type="LINE", factor=0.4)
-
-
-        # SLIDERS BLOCK
-
-        # I want to preserve some 100 px or so for the right-side half.
-        sidebar_width_px = context.region.width
-        
-        fields_width_px = 110  # Desired width
-        rightside_width_fac = (1 - (fields_width_px / sidebar_width_px) )
-        split=tool_section.split(factor=rightside_width_fac)
-        
-        split.enabled = checks["swtor_io_tools"] and checks["resources"]
-        split.alert = not split.enabled
-
-        
-        # Labels column.
-        split_col=split.column()
-        
-        split.enabled = checks["swtor_io_tools"] and checks["resources"]
-        split.alert = not split.enabled
-        
-        split_col.label(text="Body Type")
-        
-        labels_count = 0
-        for slider_slot in _SLIDERS_SLOTS:
-            slider_label = getattr(pcs_sliders_labels, slider_slot)
-            if slider_label != "":
-                split_col.label(text=slider_label)
-                labels_count += 1
-
-        # Fill empty slider menu lines to keep
-        # the block's height constant and nice.
-        # We are doing 10 lines instead of 9
-        # to space Dark Side Corruption.
-        if labels_count < 9:
-            for l in range(9 - labels_count):
-                split_col.label(text="")
-        
-        split_col.label(text="Dark Side Corruption")
-
-        
-        # Sliders column
-        split_col=split.column(align=False)
-        
-        # Body Type is its own block because it isn't
-        # in the _SLIDERS_SLOTS list.
-        split_col_row = split_col.row(align=True)
-        split_col_row.prop(pcs_sliders, "pcs_bodytype", text="")
-        split_col_row.label(text=" of 4")
-
-
-        # Rest of sliders
-        split_col_row = split_col.row(align=False)
-        for slider_slot in _SLIDERS_SLOTS:
-            slider_label = getattr(pcs_sliders_labels, slider_slot)
-            slider_limit = getattr(pcs_sliders_limits, slider_slot)
-            if slider_label != "":
-                split_col_row = split_col.row(align=True)
-                split_col_row.prop(pcs_sliders, slider_slot, text="")
-                split_col_row.label(text=f" of {slider_limit}")
-
-
-        # Fill empty slider menu lines
-        if labels_count < 9:
-            for l in range(9 - labels_count):
-                split_col.label(text="")
-
-        
-        # Alignment is its own thing, too.
-        # We are putting it at the bottom.
-        split_col_row = split_col.row(align=True)
-        split_col_row.prop(pcs_sliders, "pcs_alignment", text="")
-        split_col_row.label(text="(0-5)")
-
-
-        # Legacy/Modern assets checkbox.
-
-        split = tool_section.split(factor=0.43, align=True)
-        left_split, right_split = split, split
-        left_split.prop(context.scene, "zgswtor_pcs_mixed_legacy_mode"  , text="Legacy Skins")
-        right_split.prop(context.scene, "zgswtor_pcs_full_legacy_mode", text="Full Legacy Mode")
-        split.enabled = checks["legacy_resources"]
-        split.alert = not checks["legacy_resources"]
-
-
-        # GARMENTS BLOCK
-
-        _GARMENT_SLOTS = {
-            'appSlotChest':  "Chest",
-            'appSlotFace':   "Head",
-            'appSlotLeg':    "Legs",
-            'appSlotBoot':   "Boots",
-            'appSlotWaist':  "Waist",
-            'appSlotBracer': "Bracers",
-            'appSlotHand':   "Hands",
-        }
-
-        tool_section.separator(type="LINE", factor=0.4)
-        
-        split=tool_section.split(factor=0.46,align=False)
-        left_split, right_split = split, split
-        
-        left_split.operator("zgswtor.pcs_armor_set_loader",text="Load Armor Set")
-        right_split.prop(pcs_slots, "armor_set", text="")
-        
-        
-        split=tool_section.split(factor=0.2,align=True)
-        left_split, right_split = split.column(align=True), split.column(align=True)
-        
-        # for slot_name in _GARMENT_SLOTS.keys():
+        # IF THERE IS NO PCS DESIGNER'S CACHE FILE,
+        # SHOW PRE-PROCESS BUTTON
+        if not checks['pcs_cache']:
+            tool_section = layout.box()
             
-        #     left_split.label(text=_GARMENT_SLOTS[slot_name])
-        #     # left_split.separator(type="SPACE", factor=0.5)
+            heading = tool_section.column()
+            heading.label(text="PLAYER CHARACTER DESIGNER")
             
-        #     row = right_split.row()
-        #     row.prop(pcs_slots, slot_name, text="")
-        #     row.prop(pcs_dyes, slot_name, text="")
-        #     # right_split.separator(type="SPACE", factor=0.5)
-        
-        split=tool_section.split(factor=rightside_width_fac)
-        left_split, right_split = split.column(), split.column()
-
-        for slot_name in _GARMENT_SLOTS.keys():
+            info_col = tool_section.column()
+            info_col.scale_y = Y_SCALING_INFO
+            info_col.label(text="This tool needs to pre-process")
+            info_col.label(text="the data in the Resources folder")
+            info_col.label(text="(Player Character and Armor Gear)")
+            info_col.label(text="Which will take a few minutes.")
+            info_col.label()
+            info_col.label(text="It'll save this data for future")
+            info_col.label(text="sessions or when there is")
+            info_col.label(text="a SWTOR Game Update.")
+            info_col.label()
             
-            split = left_split.split()
-            split_labels, split_inputs = split, split
-            split_labels.label(text=_GARMENT_SLOTS[slot_name])
-            split_inputs.prop(pcs_slots, slot_name, text="")
+            process_button_col = tool_section.column()
+
+            progress_col = tool_section.column()
+            if not progress_lib.draw(progress_col, PROGRESS_BAR_TASKS_PREFIX + "pcs", type="BAR", hide_inactive=False):
+                process_button_col.operator("zgswtor.process_swtor_data", text="Pre-Process  SWTOR Data")
+                progress_col.label(text="pcs nodes")
+            else:
+                preprocess_button_col.label(text="PROCESSING…")
+
+            if not progress_lib.draw(progress_col, PROGRESS_BAR_TASKS_PREFIX + "itm", type="BAR", hide_inactive=False):
+                progress_col.label(text="itm nodes")
+
+        else:
             
-            right_split.prop(pcs_dyes, slot_name, text="")
-        
-        
-        
-        
-        # CHECKBOXES AND BUTTONS BLOCK
+            tool_section = layout.box()
+            
+            _SLIDERS_SLOTS = (
+                'appSlotHead',
+                'appSlotAge',
+                'appSlotComplexion',
+                'appSlotEyeColor',
+                'appSlotFaceHair',
+                'appSlotFacePaint',
+                'appSlotHair',
+                'appSlotHairColor',
+                'appSlotSkinColor',
+            )
 
-        tool_section.separator(type="LINE", factor=0.4)
+            pcs_sliders = context.scene.zgswtor_pcs_sliders
+            pcs_sliders_labels = context.scene.zgswtor_pcs_sliders_labels
+            pcs_sliders_limits = context.scene.zgswtor_pcs_sliders_limits
+            pcs_slots = context.scene.zgswtor_pcs_slots
+            pcs_dyes = context.scene.zgswtor_pcs_dyes
 
-        # Interactive Mode checkbox.
-        split = tool_section.split(factor=rightside_width_fac)
-        split_left, split_right = split.row(), split.row()
-        
-        split_left.enabled = checks["swtor_io_tools"] and checks["resources"]
-        split_left.alert = not split.enabled
-
-        split_left.prop(context.scene, "zgswtor_pcs_interactive_mode", text="Interactive Mode")
-        split_left.enabled = checks["swtor_io_tools"] and checks["resources"]
-        split_left.alert = not split.enabled
+            heading = tool_section.column()
+            heading.label(text="PLAYER CHARACTER DESIGNER")
 
 
 
-        # tool_section.separator(type="LINE", factor=0.4)
+            # JEDIPEDIA URL PARSING BLOCK
+            col = tool_section.column()
+            col.label(text="Optional: Process Jedipedia URL")
+            col.prop(context.scene, "zgswtor_pcs_jedipedia_pc_url", text="")
+            
+            parse_button = tool_section.row()
+            parse_button.operator("zgswtor.pcs_jedipedia_url_parser", text="Process URL")
+            parse_button.scale_y = 0.9
+
+            tool_section.separator(type="LINE", factor=0.4)
+
+
+            
+            # tool_section.separator(type="LINE", factor=0.4)
+
+
+            # MENUS BLOCK
+            
+            split=tool_section.split(factor=0.35)
+            split.enabled = checks["swtor_io_tools"] and checks["resources"]
+            split.alert = not split.enabled
+
+            
+            split_col=split.column()
+            split_col.label(text="Class")
+            split_col.label(text="Gender")
+            split_col.label(text="Species")
+            # split_col.label(text="Body Type")
+            
+            split_col=split.column()
+            split_col.prop(pcs_sliders, "pcs_class", text="")
+            split_col.prop(pcs_sliders, "pcs_gender", text="")
+            split_col.prop(pcs_sliders, "pcs_species", text="")
+            # split_col.prop(sliders, "pcs_bodytype", text="")
+
+            # tool_section.separator(type="LINE", factor=0.4)
+
+
+            # SLIDERS BLOCK
+
+            # I want to preserve some 100 px or so for the right-side half.
+            sidebar_width_px = context.region.width
+            
+            fields_width_px = 110  # Desired width
+            rightside_width_fac = (1 - (fields_width_px / sidebar_width_px) )
+            split=tool_section.split(factor=rightside_width_fac)
+            
+            split.enabled = checks["swtor_io_tools"] and checks["resources"]
+            split.alert = not split.enabled
+
+            
+            # Labels column.
+            split_col=split.column()
+            
+            split.enabled = checks["swtor_io_tools"] and checks["resources"]
+            split.alert = not split.enabled
+            
+            split_col.label(text="Body Type")
+            
+            labels_count = 0
+            for slider_slot in _SLIDERS_SLOTS:
+                slider_label = getattr(pcs_sliders_labels, slider_slot)
+                if slider_label != "":
+                    split_col.label(text=slider_label)
+                    labels_count += 1
+
+            # Fill empty slider menu lines to keep
+            # the block's height constant and nice.
+            # We are doing 10 lines instead of 9
+            # to space Dark Side Corruption.
+            if labels_count < 9:
+                for l in range(9 - labels_count):
+                    split_col.label(text="")
+            
+            split_col.label(text="Dark Side Corruption")
+
+            
+            # Sliders column
+            split_col=split.column(align=False)
+            
+            # Body Type is its own block because it isn't
+            # in the _SLIDERS_SLOTS list.
+            split_col_row = split_col.row(align=True)
+            split_col_row.prop(pcs_sliders, "pcs_bodytype", text="")
+            split_col_row.label(text=" of 4")
+
+
+            # Rest of sliders
+            split_col_row = split_col.row(align=False)
+            for slider_slot in _SLIDERS_SLOTS:
+                slider_label = getattr(pcs_sliders_labels, slider_slot)
+                slider_limit = getattr(pcs_sliders_limits, slider_slot)
+                if slider_label != "":
+                    split_col_row = split_col.row(align=True)
+                    split_col_row.prop(pcs_sliders, slider_slot, text="")
+                    split_col_row.label(text=f" of {slider_limit}")
+
+
+            # Fill empty slider menu lines
+            if labels_count < 9:
+                for l in range(9 - labels_count):
+                    split_col.label(text="")
+
+            
+            # Alignment is its own thing, too.
+            # We are putting it at the bottom.
+            split_col_row = split_col.row(align=True)
+            split_col_row.prop(pcs_sliders, "pcs_alignment", text="")
+            split_col_row.label(text="(0-5)")
+
+
+            # Legacy/Modern assets checkbox.
+
+            split = tool_section.split(factor=0.43, align=True)
+            left_split, right_split = split, split
+            left_split.prop(context.scene, "zgswtor_pcs_mixed_legacy_mode"  , text="Legacy Skins")
+            right_split.prop(context.scene, "zgswtor_pcs_full_legacy_mode", text="Full Legacy Mode")
+            split.enabled = checks["legacy_resources"]
+            split.alert = not checks["legacy_resources"]
+
+
+            # GARMENTS BLOCK
+
+            _GARMENT_SLOTS = {
+                'appSlotChest':  "Chest",
+                'appSlotFace':   "Head",
+                'appSlotLeg':    "Legs",
+                'appSlotBoot':   "Boots",
+                'appSlotWaist':  "Waist",
+                'appSlotBracer': "Bracers",
+                'appSlotHand':   "Hands",
+            }
+
+            tool_section.separator(type="LINE", factor=0.4)
+            
+            split=tool_section.split(factor=0.46,align=False)
+            left_split, right_split = split, split
+            
+            left_split.operator("zgswtor.pcs_armor_set_loader",text="Load Armor Set")
+            right_split.prop(pcs_slots, "armor_set", text="")
+            
+            
+            split=tool_section.split(factor=0.2,align=True)
+            left_split, right_split = split.column(align=True), split.column(align=True)
+            
+            # for slot_name in _GARMENT_SLOTS.keys():
                 
+            #     left_split.label(text=_GARMENT_SLOTS[slot_name])
+            #     # left_split.separator(type="SPACE", factor=0.5)
+                
+            #     row = right_split.row()
+            #     row.prop(pcs_slots, slot_name, text="")
+            #     row.prop(pcs_dyes, slot_name, text="")
+            #     # right_split.separator(type="SPACE", factor=0.5)
+            
+            split=tool_section.split(factor=rightside_width_fac)
+            left_split, right_split = split.column(), split.column()
+
+            for slot_name in _GARMENT_SLOTS.keys():
+                
+                split = left_split.split()
+                split_labels, split_inputs = split, split
+                split_labels.label(text=_GARMENT_SLOTS[slot_name])
+                split_inputs.prop(pcs_slots, slot_name, text="")
+                
+                right_split.prop(pcs_dyes, slot_name, text="")
+            
+            
+            
+            
+            # CHECKBOXES AND BUTTONS BLOCK
+
+            tool_section.separator(type="LINE", factor=0.4)
+
+            # Interactive Mode checkbox.
+            split = tool_section.split(factor=rightside_width_fac)
+            split_left, split_right = split.row(), split.row()
+            
+            split_left.enabled = checks["swtor_io_tools"] and checks["resources"]
+            split_left.alert = not split.enabled
+
+            split_left.prop(context.scene, "zgswtor_pcs_interactive_mode", text="Interactive Mode")
+            split_left.enabled = checks["swtor_io_tools"] and checks["resources"]
+            split_left.alert = not split.enabled
+
+
+
+            # tool_section.separator(type="LINE", factor=0.4)
+                    
+            
+
         
+            # Assemble button bound to the operator; scale_y enlarges it.
+            split_right.scale_y = 1.8
+            split_right.operator("zgswtor.pcs_designer", text="Assemble")
+            split_right.enabled = not context.scene.zgswtor_pcs_interactive_mode
+            
+            # Save as JSON button
+            save_json_row = tool_section.row()
+            save_json_row.scale_y = 0.9
+            # save_json_row.enabled = checks["swtor_io_tools"] and checks["resources"]
+            # save_json_row.alert = not split.enabled
 
-    
-        # Assemble button bound to the operator; scale_y enlarges it.
-        split_right.scale_y = 1.8
-        split_right.operator("zgswtor.pcs_designer", text="Assemble")
-        split_right.enabled = not context.scene.zgswtor_pcs_interactive_mode
-        
-        # Save as JSON button
-        save_json_row = tool_section.row()
-        save_json_row.scale_y = 0.9
-        # save_json_row.enabled = checks["swtor_io_tools"] and checks["resources"]
-        # save_json_row.alert = not split.enabled
-
-        save_json_row.operator("zgswtor.pcs_json_saver", text="Save as JSON file")
-        save_json_row.enabled = CHARACTER_JSON_PATH.is_file()
+            save_json_row.operator("zgswtor.pcs_json_saver", text="Save as JSON file")
+            save_json_row.enabled = CHARACTER_JSON_PATH.is_file()
 
 
-        # ------------------------
-        # endregion
+            # ------------------------
+            # endregion
 
 
         # tool_separator = layout.column()
@@ -1352,7 +1397,7 @@ def register():
 def unregister():
     for cls in reversed(classes):
         bpy.utils.unregister_class(cls)
-
+        
 # endregion
 
 

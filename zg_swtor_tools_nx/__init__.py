@@ -2,6 +2,10 @@ import bpy
 import sys
 import importlib
 
+# Progress Bar
+import zg_swtor_tools_nx.addon_utils_blender.progress_lib as progress_lib
+
+
 # Add-on Metadata
 
 bl_info = {
@@ -97,6 +101,9 @@ def unregister():
         if currentModuleName in sys.modules:
             if hasattr(sys.modules[currentModuleName], 'unregister'):
                 sys.modules[currentModuleName].unregister()
- 
+                
+    # Unregister progress bar "service"
+    progress_lib.clear()
+
 if __name__ == "__main__":
     register()

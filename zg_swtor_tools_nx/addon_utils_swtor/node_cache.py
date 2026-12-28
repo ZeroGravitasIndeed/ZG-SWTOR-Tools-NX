@@ -12,6 +12,8 @@ Bucket node header (little-endian; M = offset of the ``05 00 01 02|03`` marker):
 (zlib frame in game versions up to at least 7.5; both are detected automatically)
 Payload = decompressed frame, which may start with 0-7 zero pad bytes.
 
+Lookup by node ID instead of FQN: ``find_by_ids``.
+
 Needs: ``pip install zstandard`` (not bundled with Blender's Python; run the indexing with a system
 Python and ship JSON / decoded dicts to Blender, or vendor a wheel).
 """
@@ -111,6 +113,62 @@ def build_index(bucket_dir, fqn_filter=None, *, match="prefix", class_ids=None):
                 if classes is not None and class_id not in classes:
                     continue
                 index[fqn] = {"bucket": rel, "offset": offset, "node_id": node_id, "class_id": class_id}
+    return index
+
+
+def find_by_ids(bucket_dir, ids, *, strict=False, fallback_scan=True):
+    """Index the nodes with the given IDs, scanning as few buckets as possible.
+
+    The bucket that should hold a node is computed from its ID (``bucket_for_id``) and only those files
+    are scanned. IDs not found there (renamed bucket files, or the empirical formula failing) are searched
+    for in a second pass over all buckets when ``fallback_scan`` is True.
+
+    Args:
+        bucket_dir: directory holding the ``*.bkt`` files (searched recursively). Files are expected to be
+            named ``<N>.bkt`` for the fast path; any other name is covered by the fallback scan.
+        ids: iterable of node IDs, full 64-bit (e.g. 16140948531385084051) or the 48-bit header form.
+        strict: raise KeyError listing the IDs that were not found (default: they are silently absent).
+        fallback_scan: allow the all-buckets second pass for IDs the fast path did not find.
+    Returns:
+        index dict ``{fqn: entry}`` (same format as build_index), usable with dump / iter_payloads / iter_nodes.
+    Raises:
+        KeyError: only if ``strict`` and some IDs were not found.
+    """
+    mask = (1 << 48) - 1
+    wanted = {i & mask for i in ids}                         # 48-bit IDs still to find
+    files = {p.stem: p for p in _bucket_files(bucket_dir)}   # bucket number (file stem) -> path
+    root = Path(bucket_dir)
+    index = {}
+
+    def scan(path, nids):
+        """Add entries for any of ``nids`` found in one bucket file; return the IDs found."""
+        found = set()
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            if mm[:4] != b"PBUK":
+                return found
+            rel = path.relative_to(root).as_posix()
+            for fqn, class_id, node_id, offset in scan_bucket(mm):
+                if node_id in nids:
+                    index[fqn] = {"bucket": rel, "offset": offset, "node_id": node_id, "class_id": class_id}
+                    found.add(node_id)
+        return found
+
+    by_bucket = {}                                           # fast path: group IDs by computed bucket
+    for nid in wanted:
+        by_bucket.setdefault(str(bucket_for_id(nid)), set()).add(nid)
+    for stem, nids in by_bucket.items():
+        if stem in files and files[stem].stat().st_size:
+            wanted -= scan(files[stem], nids)
+
+    if wanted and fallback_scan:                             # slow path: everything not found yet
+        for path in files.values():
+            if not wanted:
+                break
+            if path.stat().st_size:
+                wanted -= scan(path, wanted)
+
+    if wanted and strict:
+        raise KeyError("node IDs not found: " + ", ".join(f"0x{i:012x}" for i in sorted(wanted)))
     return index
 
 

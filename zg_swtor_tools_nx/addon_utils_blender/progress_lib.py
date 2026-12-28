@@ -18,11 +18,14 @@ API summary
     start(key, text="")                      Mark a task active, factor = 0.
     update(key, factor, text=None, refresh=False)
                                              Set progress (0.0 - 1.0).
-    finish(key)                              Mark the task inactive.
+    finish(key)                              Mark the task inactive and hide bar.
     is_active(key) -> bool                   Query running state.
     draw(layout, key, ...) -> bool           Draw the bar into a layout.
     task(key, total, text="", refresh=True)  Context manager for loops.
     clear()                                  Drop all tasks (call on unregister).
+
+Use example: progress_lib.start("my addon module.some_task", "Progress")
+
 
 Threading note
 --------------
@@ -154,7 +157,7 @@ def draw(layout, key, *, type='BAR', show_percent=True, hide_inactive=True):
 
     label = state.text
     if show_percent:
-        label = f"{label} {state.factor:.0%}".strip()
+        label = f"{label} {state.factor: 4.0%}".strip()
 
     layout.progress(factor=state.factor, type=type, text=label)
     return True

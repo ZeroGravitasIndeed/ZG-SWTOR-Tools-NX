@@ -3,9 +3,11 @@ import addon_utils
 from pathlib import Path
 import os
 
+from .addon_utils_blender.gral import get_cache_dir
 
 
 ADDON_ROOT = Path(__file__).resolve().parent
+ADDON_CACHE_DIR = get_cache_dir(subfolder="pcs_designer")
 
 
 
@@ -27,6 +29,22 @@ def requirements_checks():
     checks["blender_version_status"] = bpy.app.version
     checks["blender_version_status_verbose"] = bpy.app.version
 
+
+
+
+    # -----------------------------
+    # PCS Designer cache file checks
+
+    pcs_cache_exists = os.path.exists(Path(ADDON_CACHE_DIR) / "swtor_data.pickle")
+    
+    if pcs_cache_exists:
+        checks["pcs_cache"] = True
+        checks["pcs_cache_status"] = ""
+        checks["pcs_cache_verbose"] = ""
+    else:
+        checks["pcs_cache"] = False
+        checks["pcs_cache_status"] = ""
+        checks["pcs_cache_verbose"] = ""
 
 
 
