@@ -33,7 +33,6 @@ modulesNames = [
     'char_pcs_designer',
     'char_character_prefixer',
     'char_merge_phys_vertex_groups',
-    # 'char_armor_builder'
 
     'obj_apply_transforms',
     'obj_set_swtor_obj_custom_props',
